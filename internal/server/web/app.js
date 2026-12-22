@@ -551,8 +551,8 @@ function pageFiles() {
   var h = [];
   h.push('<div class="page-head"><div><h1>夸克网盘</h1><p class="sub">进入放有剧集视频的文件夹后，右上角会出现「智能重命名」；勾选后可批量删除，右键有更多操作。</p></div>' +
     '<div class="head-actions"><button class="btn ghost" data-action="files-refresh">' + icon('refresh') + '刷新</button></div></div>');
-  h.push('<div class="card">');
-  h.push('<div class="row between" style="margin-bottom:10px"><div class="crumb">' + f.stack.map(function (t, i) {
+  h.push('<div class="card files-card">');
+  h.push('<div class="row between" style="margin-bottom:8px"><div class="crumb">' + f.stack.map(function (t, i) {
     return (i ? '<span class="sep">/</span>' : '') + '<button class="' + (i === f.stack.length - 1 ? 'cur' : '') + '" data-action="files-crumb" data-idx="' + i + '">' + esc(t.name) + '</button>';
   }).join('') + '</div><div class="row">' +
     (!renameOpen && hasDirectVideo ? '<button class="btn primary sm" data-action="rename-open">' + icon('wand') + '智能重命名</button>' : '') +
@@ -570,7 +570,7 @@ function pageFiles() {
   } else if (!f.entries.length) {
     h.push('<div class="empty"><div class="big">空文件夹</div>这里什么也没有。</div>');
   } else {
-    h.push('<div class="table-wrap"><table class="table"><thead><tr><th style="width:34px"><input type="checkbox" id="files-check-all"' + (allChecked ? ' checked' : '') + ' title="全选"></th>' + sortTh('名称', 'name', curFid) + sortTh('大小', 'size', curFid) + sortTh('修改时间', 'updated_at', curFid) + '<th style="text-align:right">操作</th></tr></thead><tbody>');
+    h.push('<div class="table-wrap"><table class="table compact"><thead><tr><th style="width:30px"><input type="checkbox" id="files-check-all"' + (allChecked ? ' checked' : '') + ' title="全选"></th>' + sortTh('名称', 'name', curFid) + sortTh('大小', 'size', curFid) + sortTh('修改时间', 'updated_at', curFid) + '<th style="text-align:right">操作</th></tr></thead><tbody>');
     list.forEach(function (e) {
       var ic = e.dir ? 'folder' : (e.is_video ? 'video' : 'file');
       var nameHtml = e.dir ? '<span class="txt" data-action="files-dir" data-fid="' + esc(e.fid) + '" data-name="' + esc(e.name) + '">' + esc(e.name) + '</span>' : '<span class="txt">' + esc(e.name) + '</span>';

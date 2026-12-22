@@ -275,3 +275,17 @@ th.sortable{cursor:pointer;user-select:none;white-space:nowrap;transition:color 
 th.sortable:hover{color:var(--text)}
 th.sortable.active{color:var(--brand)}
 .sort-mark{font-size:10px;opacity:.7;margin-left:3px;display:inline-block;vertical-align:1px}
+/* ---------- 网盘紧凑文件列表 ---------- */
+.files-card{padding:14px 14px 10px}
+.table.compact th{padding:5px 8px;font-size:12px}
+.table.compact td{padding:5px 8px;font-size:13px}
+.table.compact th:first-child,.table.compact td:first-child{padding-left:6px;padding-right:4px}
+.table.compact th:last-child,.table.compact td:last-child{padding-right:4px}
+.table.compact .t-name{gap:6px}
+.table.compact .t-name svg{width:15px;height:15px}
+.table.compact .t-name .txt{max-width:520px}
+.table.compact .t-actions{gap:4px;flex-wrap:nowrap}
+.table.compact .t-actions .btn.sm{padding:2px 7px;font-size:12px;border-radius:7px;gap:3px;line-height:1.5}
+.table.compact .t-actions .btn.sm svg{width:12px;height:12px}
+.table.compact input[type=checkbox]{width:14px;height:14px;vertical-align:-2px}
+.table.compact .badge{padding:1px 6px;font-size:11px}
