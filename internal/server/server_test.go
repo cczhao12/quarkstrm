@@ -368,6 +368,15 @@ func TestFullFlow(t *testing.T) {
 	if sum["added"].(float64) != 3 || sum["error"] != nil {
 		t.Fatalf("scan summary = %v", sum)
 	}
+	// 只生成某个子目录（某部剧）的 STRM：其它剧不受影响
+	code, res, _ = e.do("POST", "/api/scan", map[string]any{"library_id": libID, "sub_fid": "d3", "sub_name": "庆余年"}, nil)
+	if code != 200 {
+		t.Fatalf("subtree scan = %d %v", code, res)
+	}
+	subSum := res["summary"].(map[string]any)
+	if subSum["error"] != nil || subSum["total"].(float64) != 2 || subSum["unchanged"].(float64) != 2 {
+		t.Fatalf("subtree scan summary = %v", subSum)
+	}
 	strmDir := e.app.st.StrmDir()
 	p1 := filepath.Join(strmDir, "电视剧", "庆余年", "01.strm")
 	b, err := os.ReadFile(p1)

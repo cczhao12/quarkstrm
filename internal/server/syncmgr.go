@@ -91,19 +91,70 @@ func (s *Server) handleScanLibrary(w http.ResponseWriter, r *http.Request) {
 	s.scanOne(w, r, r.PathValue("id"), in.Force)
 }
 
+// scanSubtree 只生成某个媒体库下某个子目录（如某部剧集文件夹）的 STRM，不更新整库的上次生成摘要。
+func (s *Server) scanSubtree(w http.ResponseWriter, r *http.Request, libID, subFID, subName string, force bool) {
+	base := s.ensureBaseURL(r)
+	if base == "" {
+		writeErr(w, http.StatusBadRequest, "无法确定访问地址，请先在设置中填写基础地址")
+		return
+	}
+	if s.Quark().Cookie() == "" {
+		writeErr(w, http.StatusPreconditionFailed, "尚未设置夸克 Cookie，请先在设置中登录")
+		return
+	}
+	if subFID == "" || subName == "" {
+		writeErr(w, http.StatusBadRequest, "缺少子目录信息")
+		return
+	}
+	cfg := s.st.Config()
+	var lib *store.Library
+	for _, l := range cfg.Libraries {
+		if l.ID == libID {
+			ll := l
+			lib = &ll
+			break
+		}
+	}
+	if lib == nil {
+		writeErr(w, http.StatusNotFound, "媒体库不存在")
+		return
+	}
+	if !s.syncMu.TryLock() {
+		writeErr(w, http.StatusConflict, "已有同步任务在进行中，请稍候")
+		return
+	}
+	s.syncing.Store(true)
+	defer func() {
+		s.syncing.Store(false)
+		s.syncMu.Unlock()
+	}()
+	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Minute)
+	defer cancel()
+	sum := strm.SyncSubtree(ctx, s.Quark(), s.st, *lib, subFID, subName, force, func(fid, name string) string {
+		return s.streamURL(base, fid, name)
+	})
+	writeJSON(w, http.StatusOK, scanResult{LibraryID: lib.ID, Name: subName, Summary: sum})
+}
+
 // POST /api/scan
 func (s *Server) handleScanAll(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Force      bool     `json:"force"`
 		LibraryID  string   `json:"library_id"`
 		LibraryIDs []string `json:"library_ids"`
+		SubFID     string   `json:"sub_fid"`
+		SubName    string   `json:"sub_name"`
 	}
 	if err := readJSON(r, &in); err != nil && !errors.Is(err, io.EOF) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	if in.LibraryID != "" {
-		s.scanOne(w, r, in.LibraryID, in.Force)
+		if in.SubFID != "" {
+			s.scanSubtree(w, r, in.LibraryID, in.SubFID, in.SubName, in.Force)
+		} else {
+			s.scanOne(w, r, in.LibraryID, in.Force)
+		}
 		return
 	}
 	base := s.ensureBaseURL(r)

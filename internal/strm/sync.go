@@ -54,7 +54,16 @@ type BuildURL func(fid, name string) string
 
 // SyncLibrary 扫描一个媒体库：生成/更新缺失的 .strm，清理已不存在的条目。
 // force=true 时跳过「批量删除熔断」保护。
-func SyncLibrary(ctx context.Context, lister Lister, st *store.Store, lib store.Library, force bool, buildURL BuildURL) (sum store.ScanSummary) {
+func SyncLibrary(ctx context.Context, lister Lister, st *store.Store, lib store.Library, force bool, buildURL BuildURL) store.ScanSummary {
+	return syncRange(ctx, lister, st, lib, lib.RemoteFID, "", false, force, buildURL)
+}
+
+// SyncSubtree 只生成媒体库下某个子目录（例如某部剧）的 .strm，不影响其它子目录的 .strm 和清单。
+func SyncSubtree(ctx context.Context, lister Lister, st *store.Store, lib store.Library, subFID, subName string, force bool, buildURL BuildURL) store.ScanSummary {
+	return syncRange(ctx, lister, st, lib, subFID, subName, true, force, buildURL)
+}
+
+func syncRange(ctx context.Context, lister Lister, st *store.Store, lib store.Library, startFID, startRel string, subtree, force bool, buildURL BuildURL) (sum store.ScanSummary) {
 	start := time.Now()
 	defer func() {
 		sum.At = time.Now().UnixMilli()
@@ -66,7 +75,7 @@ func SyncLibrary(ctx context.Context, lister Lister, st *store.Store, lib store.
 	libDir := filepath.Join(strmRoot, sub)
 
 	type job struct{ fid, rel string }
-	queue := []job{{fid: lib.RemoteFID}}
+	queue := []job{{fid: startFID, rel: startRel}}
 	seen := map[string]bool{}
 	newManifest := map[string]store.ManifestEntry{}
 	dirCount, fileCount := 0, 0
@@ -85,7 +94,7 @@ func SyncLibrary(ctx context.Context, lister Lister, st *store.Store, lib store.
 		seen[j.fid] = true
 		entries, err := lister.List(ctx, j.fid)
 		if err != nil {
-			if j.fid == lib.RemoteFID {
+			if j.fid == startFID {
 				sum.Error = "读取夸克目录失败: " + err.Error()
 				return sum
 			}
@@ -167,18 +176,35 @@ func SyncLibrary(ctx context.Context, lister Lister, st *store.Store, lib store.
 		}
 	}
 
-	// 清理旧清单里不再存在的条目
+	// 清理旧清单里不再存在的条目（子目录模式只检查该子目录范围，清单其它部分保持不变）
 	oldManifest := st.Manifest(lib.ID)
+	scopedOld := oldManifest
+	prefix := ""
+	if subtree {
+		segs := []string{sub}
+		for _, seg := range strings.Split(startRel, "/") {
+			if seg != "" && seg != "." {
+				segs = append(segs, SanitizeSegment(seg))
+			}
+		}
+		prefix = path.Join(segs...) + "/"
+		scopedOld = map[string]store.ManifestEntry{}
+		for rel, ent := range oldManifest {
+			if strings.HasPrefix(rel, prefix) {
+				scopedOld[rel] = ent
+			}
+		}
+	}
 	var stale []string
-	for rel := range oldManifest {
+	for rel := range scopedOld {
 		if _, ok := newManifest[rel]; !ok {
 			stale = append(stale, rel)
 		}
 	}
 	if len(stale) > 0 {
 		// 批量删除熔断：一次删太多（>20 个且超过旧清单 30%）时拒绝，除非强制
-		if !force && len(stale) > 20 && len(stale)*10 > len(oldManifest)*3 {
-			warnings = append(warnings, fmt.Sprintf("检测到 %d/%d 个文件将消失，已触发批量删除保护，本次未清理（确认无误后可强制生成）", len(stale), len(oldManifest)))
+		if !force && len(stale) > 20 && len(stale)*10 > len(scopedOld)*3 {
+			warnings = append(warnings, fmt.Sprintf("检测到 %d/%d 个文件将消失，已触发批量删除保护，本次未清理（确认无误后可强制生成）", len(stale), len(scopedOld)))
 			for _, rel := range stale {
 				if ent, ok := oldManifest[rel]; ok {
 					newManifest[rel] = ent
@@ -199,6 +225,19 @@ func SyncLibrary(ctx context.Context, lister Lister, st *store.Store, lib store.
 				}
 			}
 		}
+	}
+
+	if subtree {
+		merged := make(map[string]store.ManifestEntry, len(oldManifest)+len(newManifest))
+		for rel, ent := range oldManifest {
+			if !strings.HasPrefix(rel, prefix) {
+				merged[rel] = ent
+			}
+		}
+		for rel, ent := range newManifest {
+			merged[rel] = ent
+		}
+		newManifest = merged
 	}
 
 	sum.Total = fileCount

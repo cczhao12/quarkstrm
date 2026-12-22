@@ -147,6 +147,47 @@ func TestSyncLibraryCircuitBreaker(t *testing.T) {
 	}
 }
 
+func TestSyncSubtreeKeepsSiblings(t *testing.T) {
+	st, strmDir := newEnv(t)
+	fl := &fakeLister{dirs: map[string][]quark.File{
+		"root": {dir("d1", "爱情有烟火"), dir("d2", "繁花")},
+		"d1":   {file("a1", "爱情有烟火.S01E01.mp4"), file("a2", "爱情有烟火.S01E02.mp4")},
+		"d2":   {file("b1", "繁花.S01E01.mp4")},
+	}}
+	lib := store.Library{ID: "lib1", Name: "TVs", RemoteFID: "root", LocalSubdir: "TVs"}
+	sum := SyncLibrary(context.Background(), fl, st, lib, false, buildURL)
+	if sum.Added != 3 || sum.Error != "" {
+		t.Fatalf("initial sync = %+v", sum)
+	}
+
+	// 只对 d1 做子目录生成：新增 1 集、删掉 1 集
+	fl.dirs["d1"] = []quark.File{file("a1", "爱情有烟火.S01E01.mp4"), file("a3", "爱情有烟火.S01E03.mp4")}
+	sum = SyncSubtree(context.Background(), fl, st, lib, "d1", "爱情有烟火", false, buildURL)
+	if sum.Error != "" || sum.Added != 1 || sum.Removed != 1 || sum.Total != 2 {
+		t.Fatalf("subtree sync = %+v", sum)
+	}
+	if _, err := os.Stat(filepath.Join(strmDir, "TVs", "爱情有烟火", "爱情有烟火.S01E03.strm")); err != nil {
+		t.Fatalf("new episode strm missing: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(strmDir, "TVs", "爱情有烟火", "爱情有烟火.S01E02.strm")); !os.IsNotExist(err) {
+		t.Fatalf("removed episode strm should be gone, err=%v", err)
+	}
+	// 兄弟目录的 .strm 和清单条目必须保留
+	if _, err := os.Stat(filepath.Join(strmDir, "TVs", "繁花", "繁花.S01E01.strm")); err != nil {
+		t.Fatalf("sibling strm should be kept: %v", err)
+	}
+	m := st.Manifest("lib1")
+	if len(m) != 3 {
+		t.Fatalf("manifest should have 3 entries, got %v", m)
+	}
+	if _, ok := m["TVs/繁花/繁花.S01E01.strm"]; !ok {
+		t.Fatalf("sibling manifest entry lost: %v", m)
+	}
+	if _, ok := m["TVs/爱情有烟火/爱情有烟火.S01E02.strm"]; ok {
+		t.Fatalf("stale subtree manifest entry kept: %v", m)
+	}
+}
+
 func TestSanitizeSegment(t *testing.T) {
 	cases := map[string]string{
 		"正常名字":           "正常名字",

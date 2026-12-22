@@ -562,31 +562,53 @@ function sortTh(label, key, fid) {
   var mark = active ? (st.dir === 'asc' ? '▲' : '▼') : '↕';
   return '<th class="sortable' + (active ? ' active' : '') + '" data-action="files-sort" data-key="' + key + '" data-fid="' + esc(fid) + '" title="点击切换升序 / 降序（仅对当前目录生效）">' + label + '<span class="sort-mark">' + mark + '</span></th>';
 }
-// currentDirLibraryIDs 返回当前网盘目录下已设为媒体库的子文件夹对应的媒体库 id。
-function currentDirLibraryIDs() {
-  var entries = (state.files && state.files.entries) || [];
+// currentLibrary 返回当前网盘目录本身对应的媒体库（当前目录是媒体库根目录）。
+// 这就是「第 2 级目录」：它里面的子文件夹是直接装着视频的剧集/电影文件夹。
+function currentLibrary() {
+  var st = state.files && state.files.stack;
+  if (!st || !st.length) return null;
+  var fid = st[st.length - 1].fid;
   var libs = (state.config && state.config.libraries) || [];
-  var ids = [];
-  libs.forEach(function (l) {
-    if (ids.indexOf(l.id) >= 0) return;
-    for (var i = 0; i < entries.length; i++) {
-      if (entries[i].dir && entries[i].fid === l.remote_fid) { ids.push(l.id); return; }
-    }
-  });
-  return ids;
+  var found = null;
+  libs.forEach(function (l) { if (l.remote_fid === fid) found = l; });
+  return found;
 }
-// 生成当前目录下所有已设为媒体库的子文件夹的 STRM（例如 TVs / Movies 这一级）。
-function genStrmCurrentDir() {
-  var ids = currentDirLibraryIDs();
-  if (!ids.length) { toast('当前目录下没有已设为媒体库的文件夹', 'warn'); return; }
-  state.config.syncing = true;
-  renderApp();
-  api('POST', '/api/scan', { force: false, library_ids: ids }).then(function (res) {
-    var rs = res.results || [];
-    if (!rs.length) { toast('没有可生成的媒体库', 'warn'); return; }
-    var added = 0, updated = 0, removed = 0, errs = 0;
-    rs.forEach(function (r) { var s = r.summary || {}; added += s.added || 0; updated += s.updated || 0; removed += s.removed || 0; if (s.error) errs++; });
-    toast('生成STRM完成：共 ' + rs.length + ' 个媒体库，新增 ' + added + '，更新 ' + updated + '，清理 ' + removed + (errs ? '，' + errs + ' 个媒体库失败' : ''), errs ? 'warn' : 'ok');
+// genStrmForFolder 生成某个文件夹行的 STRM：
+// - 当前目录是媒体库根目录（第 2 级）：只生成该子文件夹（某部剧/电影）的 STRM，归入当前媒体库；
+// - 第 3 级及以上：该文件夹已是媒体库则整库生成，否则先自动设为媒体库再生成。
+function genStrmForFolder(fid, name, btn) {
+  if (btn) { btn.disabled = true; btn.innerHTML = '<span class="spin"></span>生成中…'; }
+  var parentLib = currentLibrary();
+  var libs = (state.config && state.config.libraries) || [];
+  var existing = null;
+  libs.forEach(function (l) { if (l.remote_fid === fid) existing = l; });
+  var p;
+  if (parentLib) {
+    p = api('POST', '/api/scan', { force: false, library_id: parentLib.id, sub_fid: fid, sub_name: name });
+  } else if (existing) {
+    p = api('POST', '/api/libraries/' + encodeURIComponent(existing.id) + '/scan', { force: false });
+  } else {
+    var path = filesPathOf(state.files.stack) + '/' + name;
+    var trail = state.files.stack.slice(1).map(function (t) { return { fid: t.fid, name: t.name }; });
+    trail.push({ fid: fid, name: name });
+    p = api('POST', '/api/libraries', { fid: fid, path: path, trail: trail }).then(function (lib) {
+      return api('POST', '/api/libraries/' + encodeURIComponent(lib.id) + '/scan', { force: false });
+    }, function (err) {
+      if (String(err.message || '').indexOf('已经添加') < 0) throw err;
+      return api('GET', '/api/config').then(function (cfg) {
+        state.config = cfg;
+        var found = null;
+        (cfg.libraries || []).forEach(function (l) { if (l.remote_fid === fid) found = l; });
+        if (!found) throw err;
+        return api('POST', '/api/libraries/' + encodeURIComponent(found.id) + '/scan', { force: false });
+      });
+    });
+  }
+  p.then(function (res) {
+    var s = res.summary || {};
+    if (s.error) toast('生成失败：' + s.error, 'err');
+    else toast('「' + (res.name || name) + '」生成完成：新增 ' + (s.added || 0) + '，更新 ' + (s.updated || 0) + '，清理 ' + (s.removed || 0) + (s.warning ? '（有提醒）' : ''), s.warning ? 'warn' : 'ok');
+    if (s.warning && !s.error) toast(s.warning, 'warn');
   }).catch(function (err) {
     toast(err.message, 'err');
   }).then(function () {
@@ -603,18 +625,16 @@ function pageFiles() {
   var renameOpen = !!(f.renameOpen && state.rename.fid);
   // 只有当前目录里直接放着视频文件时才显示「智能重命名」（仅包含子文件夹的目录不显示）
   var hasDirectVideo = (f.entries || []).some(function (e) { return !e.dir && e.is_video; });
-  // 当前目录下有已设为媒体库的子文件夹（电视剧/电影名称文件夹所在这一级）时显示「生成STRM」
-  var childLibCount = currentDirLibraryIDs().length;
-  var syncingNow = !!(state.config && state.config.syncing);
+  // 当前目录是媒体库根目录（第 2 级）时，文件夹行只显示「生成STRM」，不显示「设为媒体库」
+  var curLib = currentLibrary();
   var allChecked = list.length > 0 && list.every(function (e) { return sel[e.fid] !== undefined; });
   var h = [];
-  h.push('<div class="page-head"><div><h1>夸克网盘</h1><p class="sub">进入放有剧集视频的文件夹后，右上角会出现「智能重命名」；目录下有已设为媒体库的文件夹时会出现「生成STRM」；勾选后可批量删除，右键有更多操作。</p></div>' +
+  h.push('<div class="page-head"><div><h1>夸克网盘</h1><p class="sub">进入放有剧集视频的文件夹后，右上角会出现「智能重命名」；文件夹行可「设为媒体库」或直接「生成STRM」；勾选后可批量删除，右键有更多操作。</p></div>' +
     '<div class="head-actions"><button class="btn ghost" data-action="files-refresh">' + icon('refresh') + '刷新</button></div></div>');
   h.push('<div class="card files-card">');
   h.push('<div class="row between" style="margin-bottom:8px"><div class="crumb">' + f.stack.map(function (t, i) {
     return (i ? '<span class="sep">/</span>' : '') + '<button class="' + (i === f.stack.length - 1 ? 'cur' : '') + '" data-action="files-crumb" data-idx="' + i + '">' + esc(t.name) + '</button>';
   }).join('') + '</div><div class="row">' +
-    (!renameOpen && childLibCount ? '<button class="btn primary sm" data-action="files-gen-strm" title="为当前目录下 ' + childLibCount + ' 个已设为媒体库的文件夹生成 STRM"' + (syncingNow ? ' disabled' : '') + '>' + (syncingNow ? '<span class="spin"></span>生成中…' : icon('refresh') + '生成STRM') + '</button>' : '') +
     (!renameOpen && hasDirectVideo ? '<button class="btn primary sm" data-action="rename-open">' + icon('wand') + '智能重命名</button>' : '') +
     (!renameOpen && selCount ? '<span class="hint">已选 ' + selCount + ' 项</span><button class="btn danger sm" data-action="files-delete-selected">' + icon('trash') + '删除所选（' + selCount + '）</button>' : '') +
     '</div></div>');
@@ -637,7 +657,8 @@ function pageFiles() {
       var rowAttrs = ' data-fid="' + esc(e.fid) + '" data-name="' + esc(e.name) + '" data-dir="' + (e.dir ? '1' : '0') + '" data-video="' + (e.is_video ? '1' : '0') + '"';
       h.push('<tr data-row="1"' + rowAttrs + '><td><input type="checkbox" class="file-check" data-fid="' + esc(e.fid) + '" data-name="' + esc(e.name) + '" data-dir="' + (e.dir ? '1' : '0') + '"' + (sel[e.fid] !== undefined ? ' checked' : '') + '></td><td><div class="t-name ' + (e.dir ? 'dir' : '') + '">' + icon(ic) + nameHtml + '</div></td><td class="nowrap muted small">' + (e.dir ? '—' : fmtSize(e.size)) + '</td><td class="nowrap muted small">' + fmtTime(e.updated_at) + '</td><td><div class="t-actions">');
       if (e.dir) {
-        h.push('<button class="btn ghost sm" data-action="lib-from-dir"' + rowAttrs + '>' + icon('film') + '设为媒体库</button>');
+        if (!curLib) h.push('<button class="btn ghost sm" data-action="lib-from-dir"' + rowAttrs + '>' + icon('film') + '设为媒体库</button>');
+        h.push('<button class="btn ghost sm" data-action="gen-strm-row"' + rowAttrs + '>' + icon('refresh') + '生成STRM</button>');
       } else if (e.is_video) {
         h.push('<button class="btn ghost sm" data-action="copy-stream"' + rowAttrs + '>' + icon('link') + '复制播放链接</button>');
       }
@@ -703,7 +724,8 @@ function renderCtxMenu() {
   var items = [];
   if (c.dir === '1') {
     items.push(['ctx-open', '打开', 'folder']);
-    items.push(['lib-from-dir', '设为媒体库', 'film']);
+    if (!currentLibrary()) items.push(['lib-from-dir', '设为媒体库', 'film']);
+    items.push(['gen-strm-row', '生成STRM', 'refresh']);
   } else if (c.video === '1') {
     items.push(['copy-stream', '复制播放链接', 'link']);
   }
@@ -1315,8 +1337,8 @@ function handleAction(a, id, el, ev) {
       renderApp();
       break;
     }
-    case 'files-gen-strm':
-      genStrmCurrentDir();
+    case 'gen-strm-row':
+      genStrmForFolder(el.getAttribute('data-fid'), el.getAttribute('data-name'), el);
       break;
     case 'files-refresh':
       loadFiles(state.files.stack[state.files.stack.length - 1].fid);
