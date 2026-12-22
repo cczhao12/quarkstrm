@@ -130,6 +130,15 @@ func newMockQ(t *testing.T) *mockQ {
 				a = atoi(parts[0])
 				if len(parts) == 2 && parts[1] != "" {
 					b = atoi(parts[1])
+					// 模拟真实夸克 CDN（OSS）的行为：封闭范围的结束位置超过文件末尾时，
+					// 不按 RFC 截断到 EOF，而是忽略整个 Range 返回 200 整文件（从 0 开始）。
+					if b >= len(payload) {
+						w.Header().Set("Content-Length", itoa(len(payload)))
+						if r.Method == http.MethodGet {
+							_, _ = w.Write(payload)
+						}
+						return
+					}
 				}
 			}
 			if b >= len(payload) {
@@ -716,7 +725,8 @@ func TestProxyChunkRetriesAndResume(t *testing.T) {
 		mu.Unlock()
 		switch {
 		case a == 0 && n <= 2:
-			// 首块连续两次 503：应在写出响应头之前重试成功
+			// 首个请求是开放式范围 bytes=0-（拿到总大小前不能封死块尾），连续两次 503：
+			// 应在写出响应头之前重试成功
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return true
 		case a == 6 && n == 1:
@@ -767,8 +777,8 @@ func TestProxyChunkRetriesAndResume(t *testing.T) {
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	if attempts["0-5"] != 3 {
-		t.Fatalf("first chunk attempts = %d, want 3", attempts["0-5"])
+	if attempts["0-19"] != 3 {
+		t.Fatalf("first chunk attempts = %d, want 3", attempts["0-19"])
 	}
 	if attempts["6-11"] != 2 {
 		t.Fatalf("second chunk attempts = %d, want 2", attempts["6-11"])
@@ -778,5 +788,60 @@ func TestProxyChunkRetriesAndResume(t *testing.T) {
 	}
 	if attempts["14-19"] != 2 {
 		t.Fatalf("resume chunk attempts = %d, want 2", attempts["14-19"])
+	}
+}
+
+// TestProxyOpenEndedRangeNearEOF 回归《多喜一家人》S01E02 无法播放的问题：
+// VLC 拖动/定位到文件末尾附近（如 moov 在末尾）时会发开放式 Range（bytes=start-），
+// 而夸克 CDN 对“封闭块尾越过文件末尾”的请求会忽略 Range 返回 200 整文件。
+// 修复前代理会拿 bytes=start-(start+16MB-1) 去请求，必然越过 EOF 得到 200，随后重试 5 次全部失败，
+// 客户端收不到数据，VLC 表现为进度条闪一下就没反应。
+func TestProxyOpenEndedRangeNearEOF(t *testing.T) {
+	oldChunk := streamChunkSize
+	streamChunkSize = 6 // mock 文件 20 字节
+	defer func() { streamChunkSize = oldChunk }()
+	e := newTestEnv(t)
+	if code, _, _ := e.do("POST", "/api/account/cookie", map[string]any{"cookie": "__pus=good"}, nil); code != 200 {
+		t.Fatalf("save cookie failed: %d", code)
+	}
+	url := e.app.streamURL(e.baseURL, "f1", "多喜一家人.S01E02.mp4")
+
+	// 1. 末尾附近开放式请求 bytes=18-：只剩 2 字节，16MB 块尾必然越过 EOF
+	req, _ := http.NewRequest("GET", url, nil)
+	req.Header.Set("Range", "bytes=18-")
+	resp, err := e.anon.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusPartialContent || string(body) != "ij" || resp.Header.Get("Content-Range") != "bytes 18-19/20" {
+		t.Fatalf("near-EOF status=%d body=%q CR=%q", resp.StatusCode, body, resp.Header.Get("Content-Range"))
+	}
+
+	// 2. 封闭范围但结束位置超过 EOF（bytes=14-999）：也不应被 CDN 的 200 带偏
+	req, _ = http.NewRequest("GET", url, nil)
+	req.Header.Set("Range", "bytes=14-999")
+	resp, err = e.anon.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ = io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusPartialContent || string(body) != "efghij" || resp.Header.Get("Content-Range") != "bytes 14-19/20" {
+		t.Fatalf("closed-over-EOF status=%d body=%q CR=%q", resp.StatusCode, body, resp.Header.Get("Content-Range"))
+	}
+
+	// 3. 中段开放式请求 bytes=6-：应分块拉完剩余 14 字节（6-11 / 12-17 / 18-19），每块都不越过 EOF
+	req, _ = http.NewRequest("GET", url, nil)
+	req.Header.Set("Range", "bytes=6-")
+	resp, err = e.anon.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ = io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusPartialContent || string(body) != "6789abcdefghij" || resp.Header.Get("Content-Range") != "bytes 6-19/20" {
+		t.Fatalf("mid status=%d body=%q CR=%q", resp.StatusCode, body, resp.Header.Get("Content-Range"))
 	}
 }

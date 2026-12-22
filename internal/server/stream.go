@@ -227,9 +227,20 @@ func sleepCtx(ctx context.Context, d time.Duration) error {
 // 会刷新直链并退避重试，避免偶发一次上游抖动就把正在播放的流截断。
 // 返回的 resp 一定是 206（起点与 pos 一致），或是 pos==0 时上游忽略 Range 返回的 200 整文件。
 func (s *Server) openRangeChunk(ctx context.Context, fid string, link linkEntry, pos, end int64) (*http.Response, linkEntry, error) {
-	chunkEnd := pos + streamChunkSize - 1
-	if end >= 0 && chunkEnd > end {
-		chunkEnd = end
+	hdr := http.Header{}
+	// 尚未知文件总大小时（end < 0）必须用开放式范围 bytes=pos-：
+	// 夸克 CDN 对“结束位置超过文件末尾”的封闭范围（如 bytes=pos-pos+16MB-1）不会按 RFC 截断，
+	// 而是忽略整个 Range 直接返回 200 整文件（从 0 开始）；若当成 206 处理会错位，当成失败则
+	// 导致 VLC 拖动到结尾附近（moov 在末尾）时无法起播。用开放式范围能稳定拿到 206 与总大小，
+	// 调用方读满一块（streamChunkSize）后关闭连接即可。
+	if end < 0 {
+		hdr.Set("Range", fmt.Sprintf("bytes=%d-", pos))
+	} else {
+		chunkEnd := pos + streamChunkSize - 1
+		if chunkEnd > end {
+			chunkEnd = end
+		}
+		hdr.Set("Range", fmt.Sprintf("bytes=%d-%d", pos, chunkEnd))
 	}
 	var lastErr error
 	for attempt := 0; attempt < chunkOpenAttempts; attempt++ {
@@ -238,7 +249,6 @@ func (s *Server) openRangeChunk(ctx context.Context, fid string, link linkEntry,
 				return nil, link, err
 			}
 		}
-		hdr := http.Header{"Range": {fmt.Sprintf("bytes=%d-%d", pos, chunkEnd)}}
 		resp, err := s.Quark().DoCDNFresh(ctx, http.MethodGet, link.URL, hdr, link.Cookie)
 		if err != nil {
 			if ctx.Err() != nil {
@@ -286,7 +296,13 @@ func copyToClient(w http.ResponseWriter, body io.Reader, need int64) (int64, boo
 	buf := make([]byte, 64*1024)
 	var written int64
 	for written < need {
-		nr, rerr := body.Read(buf)
+		// 上游可能是开放式 Range（整段剩余内容），每次最多只读到本次需要的字节数，
+		// 否则会把超出 Content-Length 的数据写给客户端导致响应被中断。
+		rb := buf
+		if remain := need - written; int64(len(rb)) > remain {
+			rb = buf[:remain]
+		}
+		nr, rerr := body.Read(rb)
 		if nr > 0 {
 			nw, werr := w.Write(buf[:nr])
 			written += int64(nw)
@@ -417,7 +433,9 @@ func (s *Server) proxyChunked(w http.ResponseWriter, r *http.Request, fid, name 
 	if rg.hasRange {
 		start = rg.start
 	}
-	cur, link, err := s.openRangeChunk(ctx, fid, link, start, rg.end)
+	// 首次打开用开放式 Range（end=-1）：此时还不知道文件总大小，避免 16MB 块尾越过文件末尾被
+	// 夸克 CDN 返回 200 整文件；拿到 Content-Range 总大小后再把后续块严格夹在总大小以内。
+	cur, link, err := s.openRangeChunk(ctx, fid, link, start, -1)
 	if err != nil {
 		log.Printf("代理拉流失败 fid=%s start=%d: %v", fid, start, err)
 		code, msg := quarkErr(err)
