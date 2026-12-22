@@ -7,8 +7,8 @@ services:
     # 以 root 运行容器，避免 NAS 上挂载目录（./data、/vol1/1000/media/quarkstrm）属主不是 10001 时无写权限
     user: "0:0"
     restart: unless-stopped
-    ports:
-      - "28090:28090"
+    # 与 host 模式的 Jellyfin 一致：直接使用宿主机 28090 端口，无需端口映射
+    network_mode: host
     volumes:
       - ./data:/app/data
       - /vol1/1000/media/quarkstrm:/app/strm

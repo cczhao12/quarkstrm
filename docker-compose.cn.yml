@@ -12,8 +12,7 @@ services:
     container_name: quarkstrm
     user: "0:0"
     restart: unless-stopped
-    ports:
-      - "28090:28090"
+    network_mode: host
     volumes:
       - ./data:/app/data
       - ./strm:/app/strm
