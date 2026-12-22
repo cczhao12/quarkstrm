@@ -149,6 +149,14 @@ CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "-s -w" -o d
 
 本项目仅供学习与个人自用。夸克网盘的文件列表、下载直链、重命名等能力依赖其网页端/PC 客户端使用的非公开接口，并非官方开放 API，可能随官方调整随时失效；302 直链、批量改名等操作可能不符合夸克用户协议并带来账号风控风险，请自行评估并遵守当地法律法规与夸克服务条款。请勿将本项目用于商业用途或对外提供公共服务。
 
+## 致谢
+
+本项目为独立实现（未复制下列项目的代码），在创意与资料上受益于：
+
+- [wabisabi926/faststrm](https://github.com/wabisabi926/faststrm)（MIT）：本项目的灵感来源与产品形态参考（STRM 映射、302 直连 / 服务端代理双模式、删除同步与批量删除熔断、定时扫描、扫码登录、单二进制内嵌前端等"小而美"思路）。QuarkStrm 定位为面向夸克网盘与 Jellyfin 的重写版本，架构与技术栈（Go 标准库 + 原生前端，无第三方依赖）与 faststrm 完全不同。
+- [OpenList](https://github.com/OpenListTeam/OpenList)、[Cp0204/quark-auto-save](https://github.com/Cp0204/quark-auto-save)、[imeiming/quark-drive](https://github.com/imeiming/quark-drive)：用于了解夸克网盘网页端接口、Cookie 轮换保活与扫码登录流程的公开参考资料。
+- [kazuhikoarase/qrcode-generator](https://github.com/kazuhikoarase/qrcode-generator)（MIT）：扫码登录使用的二维码生成库，内嵌于 `internal/server/web/vendor/qrcode.js`（已保留原版权声明）。
+
 ## License
 
 [MIT](LICENSE)
