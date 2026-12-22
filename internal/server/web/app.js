@@ -19,7 +19,9 @@ var ICONS = {
   shield: '<path d="M12 2.5 4 6v6c0 5 3.4 8.3 8 9.5 4.6-1.2 8-4.5 8-9.5V6z"/><path d="m9 12 2 2 4-4"/>',
   edit: '<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/>',
   chevron: '<path d="m9 6 6 6-6 6"/>',
-  down: '<path d="M12 3v12M7 11l5 5 5-5M4 20h16"/>'
+  down: '<path d="M12 3v12M7 11l5 5 5-5M4 20h16"/>',
+  pin: '<path d="M9.5 3h5l-1 6 2.5 2.5h-8L10.5 9z"/><path d="M12 11.5V21"/>',
+  list: '<path d="M8 6h13M8 12h13M8 18h13M3.5 6h.01M3.5 12h.01M3.5 18h.01"/>'
 };
 function icon(name) {
   return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">' + (ICONS[name] || '') + '</svg>';
@@ -285,12 +287,43 @@ function stepItem(no, title, desc, done, right) {
 }
 
 // ---------------- 媒体库 ----------------
+// libsCompactPref 读取媒体库布局偏好（默认紧凑布局）。
+function libsCompactPref() {
+  try { return localStorage.getItem('qs_libs_compact') !== '0'; } catch (e) { return true; }
+}
+// orderedLibs 返回置顶在前的副本，其余保持原有顺序。
+function orderedLibs(libs) {
+  return (libs || []).slice().sort(function (a, b) { return (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0); });
+}
+function libActionsHtml(lib, s, syncing) {
+  var dis = syncing ? ' disabled' : '';
+  var h = [];
+  h.push('<button class="btn ghost sm' + (lib.pinned ? ' pinned-on' : '') + '" data-action="pin-lib" data-id="' + esc(lib.id) + '" title="' + (lib.pinned ? '取消置顶' : '置顶到最前') + '">' + icon('pin') + (lib.pinned ? '取消置顶' : '置顶') + '</button>');
+  h.push('<button class="btn primary sm" data-action="scan-lib" data-id="' + esc(lib.id) + '"' + dis + '>' + icon('refresh') + '扫描</button>');
+  if (s && s.warning && s.warning.indexOf('批量删除保护') >= 0) {
+    h.push('<button class="btn danger sm" data-action="scan-lib-force" data-id="' + esc(lib.id) + '"' + dis + ' title="确认网盘里确实少了这些文件后，清理多余的 .strm">' + icon('trash') + '强制清理</button>');
+  }
+  h.push('<button class="btn ghost sm" data-action="open-lib-folder" data-id="' + esc(lib.id) + '" title="跳转到网盘并打开这个夸克文件夹">' + icon('folder') + '进入文件夹</button>');
+  h.push('<button class="btn ghost sm" data-action="edit-lib" data-id="' + esc(lib.id) + '">' + icon('edit') + '编辑</button>');
+  h.push('<button class="btn ghost sm" data-action="delete-lib" data-id="' + esc(lib.id) + '">' + icon('trash') + '移除</button>');
+  return h.join('');
+}
+function libScanBadges(s) {
+  if (!s) return '<span class="badge muted">尚未扫描</span>';
+  if (s.error) return '<span class="badge danger">失败：' + esc(s.error) + '</span>';
+  var h = '<span class="badge ok">新增 ' + (s.added || 0) + '</span><span class="badge info">更新 ' + (s.updated || 0) + '</span><span class="badge muted">未变 ' + (s.unchanged || 0) + '</span>';
+  if (s.removed) h += '<span class="badge warn">清理 ' + s.removed + '</span>';
+  if (s.warning) h += '<span class="badge warn">' + esc(s.warning) + '</span>';
+  return h;
+}
 function pageLibraries() {
   var c = state.config || {};
   var libs = c.libraries || [];
+  var compact = libsCompactPref();
   var h = [];
   h.push('<div class="page-head"><div><h1>媒体库</h1><p class="sub">每个媒体库对应夸克里的一个文件夹，扫描后把视频生成 .strm 到本地目录。</p></div>' +
     '<div class="head-actions">' +
+      '<button class="btn ghost" data-action="toggle-lib-layout" title="切换紧凑 / 详细布局">' + icon('list') + (compact ? '详细布局' : '紧凑布局') + '</button>' +
       '<button class="btn ghost" data-action="scan-all"' + (c.syncing ? ' disabled' : '') + '>' + (c.syncing ? '<span class="spin"></span>扫描中…' : icon('refresh') + '扫描全部') + '</button>' +
       '<button class="btn primary" data-action="open-picker">' + icon('plus') + '添加媒体库</button>' +
     '</div></div>');
@@ -298,31 +331,33 @@ function pageLibraries() {
     h.push('<div class="card"><div class="empty"><div class="big">还没有媒体库</div><p>点击右上角「添加媒体库」，选择夸克网盘里的影视文件夹。</p><p class="mt12"><button class="btn primary" data-action="open-picker">' + icon('plus') + '添加媒体库</button></p></div></div>');
     return h.join('');
   }
+  var sorted = orderedLibs(libs);
+  if (compact) {
+    h.push('<div class="card slim"><div class="row"><span class="hint">本地目录</span><code class="grow">' + esc(c.strm_dir || '') + '</code><button class="btn ghost sm" data-action="copy-strm-dir">' + icon('link') + '复制</button></div></div>');
+    h.push('<div class="card lib-list">');
+    sorted.forEach(function (lib) {
+      var s = lib.last_scan || null;
+      h.push('<div class="lib-row' + (lib.pinned ? ' pinned' : '') + '"><div class="lib-main">');
+      h.push('<div class="lib-line">' +
+        (lib.pinned ? '<span class="lib-pin on" title="已置顶">' + icon('pin') + '</span>' : '') +
+        '<span class="lib-name">' + esc(lib.name) + '</span>' +
+        (lib.enabled ? '' : '<span class="badge muted">已停用</span>') +
+        '<span class="lib-time">' + (s ? '扫描 ' + fmtTime(s.at) : '尚未扫描') + '</span>' +
+        libScanBadges(s) + '</div>');
+      h.push('<div class="lib-sub"><span class="pill">' + icon('folder') + '夸克 ' + esc(lib.remote_path || ('fid:' + lib.remote_fid)) + '</span><span class="pill">本地 ' + esc(lib.local_subdir) + '</span><span class="pill">' + (lib.file_count || 0) + ' 个视频</span></div>');
+      h.push('</div><div class="lib-actions">' + libActionsHtml(lib, s, c.syncing) + '</div></div>');
+    });
+    h.push('</div>');
+    return h.join('');
+  }
   h.push('<div class="card"><div class="card-title"><h2>本地目录</h2><span class="hint">把 Jellyfin 的媒体库指向这里</span></div><div class="row"><code class="grow">' + esc(c.strm_dir || '') + '</code><button class="btn ghost sm" data-action="copy-strm-dir">' + icon('link') + '复制</button></div></div>');
-  libs.forEach(function (lib) {
+  sorted.forEach(function (lib) {
     var s = lib.last_scan || null;
-    h.push('<div class="card mt16"><div class="lib"><div class="lib-main">');
-    h.push('<div class="lib-name">' + esc(lib.name) + (lib.enabled ? '' : ' <span class="badge muted">已停用</span>') + '</div>');
+    h.push('<div class="card mt16' + (lib.pinned ? ' lib-pinned' : '') + '"><div class="lib"><div class="lib-main">');
+    h.push('<div class="lib-name">' + (lib.pinned ? '<span class="lib-pin on" title="已置顶">' + icon('pin') + '</span>' : '') + esc(lib.name) + (lib.enabled ? '' : ' <span class="badge muted">已停用</span>') + '</div>');
     h.push('<div class="lib-meta"><span class="pill">' + icon('folder') + '夸克 ' + esc(lib.remote_path || ('fid:' + lib.remote_fid)) + '</span><span class="pill">本地 ' + esc(lib.local_subdir) + '</span><span class="pill">' + (lib.file_count || 0) + ' 个视频已生成</span></div>');
-    if (s) {
-      h.push('<div class="lib-scan"><span>上次扫描 ' + fmtTime(s.at) + '</span>');
-      if (s.error) h.push('<span class="badge danger">失败：' + esc(s.error) + '</span>');
-      else {
-        h.push('<span class="badge ok">新增 ' + s.added + '</span><span class="badge info">更新 ' + s.updated + '</span><span class="badge muted">未变 ' + s.unchanged + '</span>' + (s.removed ? '<span class="badge warn">清理 ' + s.removed + '</span>' : ''));
-        if (s.warning) h.push('<span class="badge warn">' + esc(s.warning) + '</span>');
-      }
-      h.push('</div>');
-    } else {
-      h.push('<div class="lib-scan">尚未扫描过</div>');
-    }
-    h.push('</div><div class="lib-actions">');
-    var breaker = s && s.warning && s.warning.indexOf('批量删除保护') >= 0;
-    h.push('<button class="btn primary sm" data-action="scan-lib" data-id="' + esc(lib.id) + '"' + (c.syncing ? ' disabled' : '') + '>' + icon('refresh') + '扫描</button>');
-    if (breaker) h.push('<button class="btn danger sm" data-action="scan-lib-force" data-id="' + esc(lib.id) + '"' + (c.syncing ? ' disabled' : '') + ' title="确认网盘里确实少了这些文件后，清理多余的 .strm">' + icon('trash') + '强制清理</button>');
-    h.push('<button class="btn ghost sm" data-action="open-lib-folder" data-id="' + esc(lib.id) + '" title="跳转到网盘并打开这个夸克文件夹">' + icon('folder') + '进入文件夹</button>');
-    h.push('<button class="btn ghost sm" data-action="edit-lib" data-id="' + esc(lib.id) + '">' + icon('edit') + '编辑</button>');
-    h.push('<button class="btn ghost sm" data-action="delete-lib" data-id="' + esc(lib.id) + '">' + icon('trash') + '移除</button>');
-    h.push('</div></div></div>');
+    h.push('<div class="lib-scan">' + (s ? '<span>上次扫描 ' + fmtTime(s.at) + '</span>' + libScanBadges(s) : '尚未扫描过') + '</div>');
+    h.push('</div><div class="lib-actions">' + libActionsHtml(lib, s, c.syncing) + '</div></div></div>');
   });
   return h.join('');
 }
@@ -384,6 +419,7 @@ function openEditLib(id) {
     '<div class="modal-body">' +
       '<div class="field"><label>显示名称</label><input class="input" id="el-name" value="' + esc(lib.name) + '"></div>' +
       '<div class="field mt12"><label>本地子目录名</label><input class="input" id="el-sub" value="' + esc(lib.local_subdir) + '"><div class="hint">STRM 会生成到 本地目录/子目录名 下。修改后重新扫描，旧的 .strm 会被安全清理。</div></div>' +
+      '<label class="row mt12" style="cursor:pointer"><input type="checkbox" id="el-pinned"' + (lib.pinned ? ' checked' : '') + '><span>置顶显示（排在媒体库列表最前）</span></label>' +
       '<label class="row mt12" style="cursor:pointer"><input type="checkbox" id="el-enabled"' + (lib.enabled ? ' checked' : '') + '><span>启用自动扫描</span></label>' +
     '</div>' +
     '<div class="modal-foot"><button class="btn ghost" data-action="modal-close">取消</button><button class="btn primary" data-action="edit-lib-save" data-id="' + esc(id) + '">保存</button></div>' +
@@ -1154,6 +1190,22 @@ function handleAction(a, id, el, ev) {
       if (cb) cb();
       break;
     }
+    case 'pin-lib': {
+      var plib = null;
+      ((state.config && state.config.libraries) || []).forEach(function (l) { if (l.id === id) plib = l; });
+      if (!plib) { toast('媒体库不存在', 'err'); break; }
+      api('PUT', '/api/libraries/' + encodeURIComponent(id), { pinned: !plib.pinned }).then(function () {
+        toast(plib.pinned ? '已取消置顶「' + plib.name + '」' : '已置顶「' + plib.name + '」', 'ok');
+        reloadConfig();
+      }).catch(function (err) { toast(err.message, 'err'); });
+      break;
+    }
+    case 'toggle-lib-layout': {
+      var nextCompact = !libsCompactPref();
+      try { localStorage.setItem('qs_libs_compact', nextCompact ? '1' : '0'); } catch (e) {}
+      renderApp();
+      break;
+    }
     case 'edit-lib':
       openEditLib(id);
       break;
@@ -1161,6 +1213,7 @@ function handleAction(a, id, el, ev) {
       var payload = {
         name: ($('el-name') || {}).value || '',
         local_subdir: ($('el-sub') || {}).value || '',
+        pinned: !!($('el-pinned') && $('el-pinned').checked),
         enabled: !!($('el-enabled') && $('el-enabled').checked)
       };
       api('PUT', '/api/libraries/' + encodeURIComponent(id), payload).then(function () {

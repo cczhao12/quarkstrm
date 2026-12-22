@@ -344,6 +344,16 @@ func TestFullFlow(t *testing.T) {
 	if code, _, _ := e.do("POST", "/api/libraries", map[string]any{"fid": "d1", "path": "/电视剧"}, nil); code != 409 {
 		t.Fatalf("duplicate library should be 409, got %d", code)
 	}
+	// 置顶 / 取消置顶（只改 pinned，不动其它字段）
+	if code, res, _ := e.do("PUT", "/api/libraries/"+libID, map[string]any{"pinned": true}, nil); code != 200 || res["pinned"] != true || res["name"] != "电视剧" {
+		t.Fatalf("pin library = %d %v", code, res)
+	}
+	if _, cfgPin, _ := e.do("GET", "/api/config", nil, nil); cfgPin["libraries"].([]any)[0].(map[string]any)["pinned"] != true {
+		t.Fatalf("config pinned = %v", cfgPin["libraries"])
+	}
+	if code, res, _ := e.do("PUT", "/api/libraries/"+libID, map[string]any{"pinned": false}, nil); code != 200 || res["pinned"] == true {
+		t.Fatalf("unpin library = %d %v", code, res)
+	}
 	// 8. 扫描
 	code, res, _ = e.do("POST", "/api/libraries/"+libID+"/scan", map[string]any{}, nil)
 	if code != 200 {

@@ -449,6 +449,7 @@ func (s *Server) handleUpdateLibrary(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Name        *string `json:"name"`
 		LocalSubdir *string `json:"local_subdir"`
+		Pinned      *bool   `json:"pinned"`
 		Enabled     *bool   `json:"enabled"`
 	}
 	if err := readJSON(r, &in); err != nil {
@@ -473,6 +474,9 @@ func (s *Server) handleUpdateLibrary(w http.ResponseWriter, r *http.Request) {
 					return errors.New("本地子目录名不合法")
 				}
 				l.LocalSubdir = uniqueSubdir(c.Libraries, sub, id)
+			}
+			if in.Pinned != nil {
+				l.Pinned = *in.Pinned
 			}
 			if in.Enabled != nil {
 				l.Enabled = *in.Enabled
