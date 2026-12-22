@@ -67,6 +67,12 @@ func newMockQ(t *testing.T) *mockQ {
 			list = []map[string]any{f("f1", "01.mp4", 1000), f("f2", "02.mp4", 2000), f("f3", "note.txt", 5)}
 		case "d4":
 			list = []map[string]any{f("f5", "繁花.S01E01.2160p.mp4", 3000)}
+		case "d7":
+			list = []map[string]any{d("d8", "剧集")}
+		case "d8":
+			list = []map[string]any{d("d9", "某剧")}
+		case "d9":
+			list = []map[string]any{f("f9", "某剧.S01E01.mp4", 100)}
 		}
 		m.mu.Lock()
 		kept := make([]map[string]any, 0, len(list))
@@ -337,6 +343,28 @@ func TestFullFlow(t *testing.T) {
 	if code != 200 || len(res["entries"].([]any)) != 3 {
 		t.Fatalf("files d3 = %d %v", code, res)
 	}
+	// 目录层级判定（level2）：子文件夹直接含视频 → true；子文件夹只含分类/子目录 → false
+	if res["level2"] != false {
+		t.Fatalf("d3 (contains videos directly) level2 = %v", res["level2"])
+	}
+	if _, r0, _ := e.do("GET", "/api/files?fid=0", nil, nil); r0["level2"] != true {
+		t.Fatalf("root level2 (电影 directly has video) = %v", r0["level2"])
+	}
+	if _, r1, _ := e.do("GET", "/api/files?fid=d1", nil, nil); r1["level2"] != true {
+		t.Fatalf("d1 level2 (庆余年/繁花 directly have videos) = %v", r1["level2"])
+	}
+	if _, r2, _ := e.do("GET", "/api/files?fid=d2", nil, nil); r2["level2"] != false {
+		t.Fatalf("d2 (videos directly, no subdirs) level2 = %v", r2["level2"])
+	}
+	if _, r7, _ := e.do("GET", "/api/files?fid=d7", nil, nil); r7["level2"] != false {
+		t.Fatalf("d7 level2 (only category subdirs) = %v", r7["level2"])
+	}
+	if _, r8, _ := e.do("GET", "/api/files?fid=d8", nil, nil); r8["level2"] != true {
+		t.Fatalf("d8 level2 (子目录 d9 直接含视频) = %v", r8["level2"])
+	}
+	if _, r9p, _ := e.do("GET", "/api/files?fid=d9", nil, nil); r9p["level2"] != false {
+		t.Fatalf("d9 (videos directly) level2 = %v", r9p["level2"])
+	}
 	// 7. 添加媒体库
 	code, lib, _ := e.do("POST", "/api/libraries", map[string]any{"fid": "d1", "path": "/电视剧", "trail": []map[string]any{{"fid": "d1", "name": "电视剧"}}}, nil)
 	if code != 201 || lib["local_subdir"] != "电视剧" || lib["name"] != "电视剧" {
@@ -349,15 +377,38 @@ func TestFullFlow(t *testing.T) {
 	if code, _, _ := e.do("POST", "/api/libraries", map[string]any{"fid": "d1", "path": "/电视剧"}, nil); code != 409 {
 		t.Fatalf("duplicate library should be 409, got %d", code)
 	}
-	// 置顶 / 取消置顶（只改 pinned，不动其它字段）
-	if code, res, _ := e.do("PUT", "/api/libraries/"+libID, map[string]any{"pinned": true}, nil); code != 200 || res["pinned"] != true || res["name"] != "电视剧" {
-		t.Fatalf("pin library = %d %v", code, res)
+	// 手动排序：追加第二个库，按 ids 调整顺序后再移除第二个库
+	code, lib2, _ := e.do("POST", "/api/libraries", map[string]any{"fid": "d2", "path": "/电影"}, nil)
+	if code != 201 {
+		t.Fatalf("add second library = %d %v", code, lib2)
 	}
-	if _, cfgPin, _ := e.do("GET", "/api/config", nil, nil); cfgPin["libraries"].([]any)[0].(map[string]any)["pinned"] != true {
-		t.Fatalf("config pinned = %v", cfgPin["libraries"])
+	lib2ID := lib2["id"].(string)
+	libOrder := func() []string {
+		_, cfgO, _ := e.do("GET", "/api/config", nil, nil)
+		var ids []string
+		for _, it := range cfgO["libraries"].([]any) {
+			ids = append(ids, it.(map[string]any)["id"].(string))
+		}
+		return ids
 	}
-	if code, res, _ := e.do("PUT", "/api/libraries/"+libID, map[string]any{"pinned": false}, nil); code != 200 || res["pinned"] == true {
-		t.Fatalf("unpin library = %d %v", code, res)
+	if code, res, _ := e.do("POST", "/api/libraries/reorder", map[string]any{"ids": []string{lib2ID, libID}}, nil); code != 200 || res["ok"] != true {
+		t.Fatalf("reorder = %d %v", code, res)
+	}
+	if ids := libOrder(); len(ids) != 2 || ids[0] != lib2ID || ids[1] != libID {
+		t.Fatalf("order after reorder = %v", ids)
+	}
+	if code, _, _ := e.do("POST", "/api/libraries/reorder", map[string]any{"ids": []string{}}, nil); code != 400 {
+		t.Fatalf("empty reorder should be 400, got %d", code)
+	}
+	// 未列出的库保持原顺序补在后面
+	if code, _, _ := e.do("POST", "/api/libraries/reorder", map[string]any{"ids": []string{libID, "no-such-id"}}, nil); code != 200 {
+		t.Fatalf("partial reorder failed: %d", code)
+	}
+	if ids := libOrder(); len(ids) != 2 || ids[0] != libID || ids[1] != lib2ID {
+		t.Fatalf("order after partial reorder = %v", ids)
+	}
+	if code, _, _ := e.do("DELETE", "/api/libraries/"+lib2ID, nil, nil); code != 200 {
+		t.Fatalf("delete second library = %d", code)
 	}
 	// 8. 扫描
 	code, res, _ = e.do("POST", "/api/libraries/"+libID+"/scan", map[string]any{}, nil)

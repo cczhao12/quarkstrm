@@ -303,7 +303,11 @@ func (s *Server) handleFiles(w http.ResponseWriter, r *http.Request) {
 		}
 		return strings.ToLower(entries[i].Name) < strings.ToLower(entries[j].Name)
 	})
-	writeJSON(w, http.StatusOK, map[string]any{"fid": fid, "entries": entries})
+	level2 := false
+	if r.URL.Query().Get("probe") != "0" {
+		level2 = s.isLevel2Dir(ctx, entries)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"fid": fid, "entries": entries, "level2": level2})
 }
 
 // ---------- 媒体库 ----------
@@ -449,7 +453,6 @@ func (s *Server) handleUpdateLibrary(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Name        *string `json:"name"`
 		LocalSubdir *string `json:"local_subdir"`
-		Pinned      *bool   `json:"pinned"`
 		Enabled     *bool   `json:"enabled"`
 	}
 	if err := readJSON(r, &in); err != nil {
@@ -475,9 +478,6 @@ func (s *Server) handleUpdateLibrary(w http.ResponseWriter, r *http.Request) {
 				}
 				l.LocalSubdir = uniqueSubdir(c.Libraries, sub, id)
 			}
-			if in.Pinned != nil {
-				l.Pinned = *in.Pinned
-			}
 			if in.Enabled != nil {
 				l.Enabled = *in.Enabled
 			}
@@ -495,6 +495,47 @@ func (s *Server) handleUpdateLibrary(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, updated)
+}
+
+// POST /api/libraries/reorder 按传入的 id 顺序重排媒体库（未列出的保持原顺序排在后面）。
+func (s *Server) handleReorderLibraries(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		IDs []string `json:"ids"`
+	}
+	if err := readJSON(r, &in); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if len(in.IDs) == 0 {
+		writeErr(w, http.StatusBadRequest, "缺少排序列表")
+		return
+	}
+	err := s.st.Update(func(c *store.Config) error {
+		byID := make(map[string]store.Library, len(c.Libraries))
+		for _, l := range c.Libraries {
+			byID[l.ID] = l
+		}
+		seen := map[string]bool{}
+		out := make([]store.Library, 0, len(c.Libraries))
+		for _, id := range in.IDs {
+			if l, ok := byID[id]; ok && !seen[id] {
+				out = append(out, l)
+				seen[id] = true
+			}
+		}
+		for _, l := range c.Libraries {
+			if !seen[l.ID] {
+				out = append(out, l)
+			}
+		}
+		c.Libraries = out
+		return nil
+	})
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 // DELETE /api/libraries/{id} 仅移除映射，不删除已生成的 .strm 文件

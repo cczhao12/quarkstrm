@@ -45,7 +45,6 @@ type Library struct {
 	RemotePath  string       `json:"remote_path"`
 	Trail       []TrailItem  `json:"trail,omitempty"` // 从根到 RemoteFID 的完整路径（含 fid），旧数据可为空
 	LocalSubdir string       `json:"local_subdir"`
-	Pinned      bool         `json:"pinned,omitempty"` // 置顶显示（界面上排在最前）
 	Enabled     bool         `json:"enabled"`
 	FileCount   int          `json:"file_count"`
 	LastScan    *ScanSummary `json:"last_scan,omitempty"`

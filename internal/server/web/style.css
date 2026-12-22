@@ -186,11 +186,16 @@ svg{flex-shrink:0}
 .lib-row .lib-actions{flex-wrap:nowrap;flex-shrink:0;gap:6px}
 .lib-row .lib-actions .btn.sm{padding:5px 9px;font-size:13px;gap:4px}
 .lib-row .lib-actions .btn.sm svg{width:14px;height:14px}
-.lib-pin{display:inline-flex;align-items:center}
-.lib-pin svg{width:16px;height:16px}
-.lib-pin.on{color:var(--brand)}
-.lib-actions .btn.pinned-on{color:var(--brand);border-color:var(--brand);background:var(--brand-soft)}
-.lib-pinned{border-color:var(--brand)}
+.drag-handle{display:inline-flex;align-items:center;justify-content:center;width:26px;height:34px;flex-shrink:0;cursor:grab;color:var(--muted);border-radius:8px;user-select:none}
+.drag-handle:hover{background:var(--panel-2);color:var(--text)}
+.drag-handle:active{cursor:grabbing}
+.drag-handle svg{width:18px;height:18px}
+.lib-row .drag-handle{margin-right:-6px}
+.lib-card .drag-handle{margin-right:-8px;align-self:flex-start;margin-top:-2px}
+.lib-row.dragging,.lib-card.dragging{opacity:.45}
+.lib-row.drop-before,.lib-card.drop-before{box-shadow:inset 0 2px 0 var(--brand)}
+.lib-row.drop-after,.lib-card.drop-after{box-shadow:inset 0 -2px 0 var(--brand)}
+body.lib-dragging{user-select:none}
 @media (max-width:900px){
   .lib-row{flex-wrap:wrap}
   .lib-row .lib-actions{flex-wrap:wrap}

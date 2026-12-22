@@ -133,7 +133,11 @@ func (s *Server) scanSubtree(w http.ResponseWriter, r *http.Request, libID, subF
 	sum := strm.SyncSubtree(ctx, s.Quark(), s.st, *lib, subFID, subName, force, func(fid, name string) string {
 		return s.streamURL(base, fid, name)
 	})
-	writeJSON(w, http.StatusOK, scanResult{LibraryID: lib.ID, Name: subName, Summary: sum})
+	showName := subName
+	if i := strings.LastIndex(subName, "/"); i >= 0 {
+		showName = subName[i+1:]
+	}
+	writeJSON(w, http.StatusOK, scanResult{LibraryID: lib.ID, Name: showName, Summary: sum})
 }
 
 // POST /api/scan

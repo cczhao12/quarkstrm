@@ -46,6 +46,8 @@ type Server struct {
 	syncMu    sync.Mutex
 	syncing   atomic.Bool
 	links     *linkCache
+	probeMu   sync.Mutex
+	probes    map[string]dirProbeEntry
 	stop      chan struct{}
 	lastKeep  time.Time // 上次 Cookie 保活时间（仅后台协程访问）
 }
@@ -57,11 +59,12 @@ func New(opt Options) (*Server, error) {
 		return nil, err
 	}
 	s := &Server{
-		opt:   opt,
-		st:    st,
-		mux:   http.NewServeMux(),
-		links: newLinkCache(),
-		stop:  make(chan struct{}),
+		opt:    opt,
+		st:     st,
+		mux:    http.NewServeMux(),
+		links:  newLinkCache(),
+		probes: map[string]dirProbeEntry{},
+		stop:   make(chan struct{}),
 	}
 	cfg := st.Config()
 	if cfg.StreamKey == "" {
@@ -160,6 +163,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/files/delete", s.handleFilesDelete)
 	s.mux.HandleFunc("POST /api/libraries", s.handleAddLibrary)
 	s.mux.HandleFunc("PUT /api/libraries/{id}", s.handleUpdateLibrary)
+	s.mux.HandleFunc("POST /api/libraries/reorder", s.handleReorderLibraries)
 	s.mux.HandleFunc("DELETE /api/libraries/{id}", s.handleDeleteLibrary)
 	s.mux.HandleFunc("POST /api/libraries/{id}/scan", s.handleScanLibrary)
 	s.mux.HandleFunc("POST /api/scan", s.handleScanAll)

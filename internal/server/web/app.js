@@ -21,6 +21,8 @@ var ICONS = {
   chevron: '<path d="m9 6 6 6-6 6"/>',
   down: '<path d="M12 3v12M7 11l5 5 5-5M4 20h16"/>',
   pin: '<path d="M9.5 3h5l-1 6 2.5 2.5h-8L10.5 9z"/><path d="M12 11.5V21"/>',
+  up: '<path d="M12 19V5M5 12l7-7 7 7"/>',
+  grip: '<circle cx="9" cy="6" r="1.3" fill="currentColor" stroke="none"/><circle cx="15" cy="6" r="1.3" fill="currentColor" stroke="none"/><circle cx="9" cy="12" r="1.3" fill="currentColor" stroke="none"/><circle cx="15" cy="12" r="1.3" fill="currentColor" stroke="none"/><circle cx="9" cy="18" r="1.3" fill="currentColor" stroke="none"/><circle cx="15" cy="18" r="1.3" fill="currentColor" stroke="none"/>',
   list: '<path d="M8 6h13M8 12h13M8 18h13M3.5 6h.01M3.5 12h.01M3.5 18h.01"/>'
 };
 function icon(name) {
@@ -124,7 +126,7 @@ function defaultRename() {
   return { seq: 0, fid: '', folder_name: '', folder_path: '', series: '', season: '', plan: null, warning: '', loading: false, error: '', checked: {}, edits: {}, applied: null, applying: false, history: [] };
 }
 function defaultFiles() {
-  return { loaded: false, loading: false, error: '', entries: [], selected: {}, renameOpen: false, sorts: {}, stack: [{ fid: '0', name: '夸克网盘' }] };
+  return { loaded: false, loading: false, error: '', entries: [], selected: {}, renameOpen: false, sorts: {}, level2: false, stack: [{ fid: '0', name: '夸克网盘' }] };
 }
 var state = {
   status: null,
@@ -316,14 +318,31 @@ function stepItem(no, title, desc, done, right) {
 function libsCompactPref() {
   try { return localStorage.getItem('qs_libs_compact') !== '0'; } catch (e) { return true; }
 }
-// orderedLibs 返回置顶在前的副本，其余保持原有顺序。
-function orderedLibs(libs) {
-  return (libs || []).slice().sort(function (a, b) { return (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0); });
+// saveLibOrder 把新的媒体库顺序保存到服务端；失败则恢复服务端顺序。
+function saveLibOrder(ids) {
+  api('POST', '/api/libraries/reorder', { ids: ids }).catch(function (err) {
+    toast('调整顺序失败：' + err.message, 'err');
+    reloadConfig();
+  });
 }
-function libActionsHtml(lib, s, syncing) {
+// moveLibrary 把媒体库上移（dir=-1）一位并保存。
+function moveLibrary(id, dir) {
+  var libs = ((state.config && state.config.libraries) || []).slice();
+  var idx = -1;
+  libs.forEach(function (l, i) { if (l.id === id) idx = i; });
+  var j = idx + dir;
+  if (idx < 0 || j < 0 || j >= libs.length) return;
+  var tmp = libs[idx];
+  libs[idx] = libs[j];
+  libs[j] = tmp;
+  state.config.libraries = libs;
+  renderApp();
+  saveLibOrder(libs.map(function (l) { return l.id; }));
+}
+function libActionsHtml(lib, s, syncing, idx) {
   var dis = syncing ? ' disabled' : '';
   var h = [];
-  h.push('<button class="btn ghost sm' + (lib.pinned ? ' pinned-on' : '') + '" data-action="pin-lib" data-id="' + esc(lib.id) + '" title="' + (lib.pinned ? '取消置顶' : '置顶到最前') + '">' + icon('pin') + (lib.pinned ? '取消置顶' : '置顶') + '</button>');
+  h.push('<button class="btn ghost sm" data-action="move-lib-up" data-id="' + esc(lib.id) + '"' + (idx <= 0 ? ' disabled' : '') + ' title="上移一位">' + icon('up') + '上移</button>');
   h.push('<button class="btn primary sm" data-action="scan-lib" data-id="' + esc(lib.id) + '"' + dis + '>' + icon('refresh') + '生成STRM</button>');
   if (s && s.warning && s.warning.indexOf('批量删除保护') >= 0) {
     h.push('<button class="btn danger sm" data-action="scan-lib-force" data-id="' + esc(lib.id) + '"' + dis + ' title="确认网盘里确实少了这些文件后，清理多余的 .strm">' + icon('trash') + '强制清理</button>');
@@ -346,7 +365,7 @@ function pageLibraries() {
   var libs = c.libraries || [];
   var compact = libsCompactPref();
   var h = [];
-  h.push('<div class="page-head"><div><h1>媒体库</h1><p class="sub">每个媒体库对应夸克里的一个文件夹，点「生成STRM」把视频生成 .strm 到本地目录。</p></div>' +
+  h.push('<div class="page-head"><div><h1>媒体库</h1><p class="sub">每个媒体库对应夸克里的一个文件夹，点「生成STRM」把视频生成 .strm 到本地目录。拖动左侧把手或点「上移」可调整排列顺序。</p></div>' +
     '<div class="head-actions">' +
       '<button class="btn ghost" data-action="toggle-lib-layout" title="切换紧凑 / 详细布局">' + icon('list') + (compact ? '详细布局' : '紧凑布局') + '</button>' +
       '<button class="btn ghost" data-action="scan-all"' + (c.syncing ? ' disabled' : '') + '>' + (c.syncing ? '<span class="spin"></span>生成中…' : icon('refresh') + '全部生成STRM') + '</button>' +
@@ -356,33 +375,35 @@ function pageLibraries() {
     h.push('<div class="card"><div class="empty"><div class="big">还没有媒体库</div><p>点击右上角「添加媒体库」，选择夸克网盘里的影视文件夹。</p><p class="mt12"><button class="btn primary" data-action="open-picker">' + icon('plus') + '添加媒体库</button></p></div></div>');
     return h.join('');
   }
-  var sorted = orderedLibs(libs);
   if (compact) {
     h.push('<div class="card slim"><div class="row"><span class="hint">本地目录</span><code class="grow">' + esc(c.strm_dir || '') + '</code><button class="btn ghost sm" data-action="copy-strm-dir">' + icon('link') + '复制</button></div></div>');
     h.push('<div class="card lib-list">');
-    sorted.forEach(function (lib) {
+    libs.forEach(function (lib, idx) {
       var s = lib.last_scan || null;
-      h.push('<div class="lib-row' + (lib.pinned ? ' pinned' : '') + '"><div class="lib-main">');
+      h.push('<div class="lib-row" data-lib-id="' + esc(lib.id) + '">' +
+        '<span class="drag-handle" draggable="true" data-drag-lib="' + esc(lib.id) + '" title="按住拖动调整顺序">' + icon('grip') + '</span>' +
+        '<div class="lib-main">');
       h.push('<div class="lib-line">' +
-        (lib.pinned ? '<span class="lib-pin on" title="已置顶">' + icon('pin') + '</span>' : '') +
         '<span class="lib-name">' + esc(lib.name) + '</span>' +
         (lib.enabled ? '' : '<span class="badge muted">已停用</span>') +
         '<span class="lib-time">' + (s ? '生成 ' + fmtTime(s.at) : '尚未生成') + '</span>' +
         libScanBadges(s) + '</div>');
       h.push('<div class="lib-sub"><span class="pill">' + icon('folder') + '夸克 ' + esc(lib.remote_path || ('fid:' + lib.remote_fid)) + '</span><span class="pill">本地 ' + esc(lib.local_subdir) + '</span><span class="pill">' + (lib.file_count || 0) + ' 个视频</span></div>');
-      h.push('</div><div class="lib-actions">' + libActionsHtml(lib, s, c.syncing) + '</div></div>');
+      h.push('</div><div class="lib-actions">' + libActionsHtml(lib, s, c.syncing, idx) + '</div></div>');
     });
     h.push('</div>');
     return h.join('');
   }
   h.push('<div class="card"><div class="card-title"><h2>本地目录</h2><span class="hint">把 Jellyfin 的媒体库指向这里</span></div><div class="row"><code class="grow">' + esc(c.strm_dir || '') + '</code><button class="btn ghost sm" data-action="copy-strm-dir">' + icon('link') + '复制</button></div></div>');
-  sorted.forEach(function (lib) {
+  libs.forEach(function (lib, idx) {
     var s = lib.last_scan || null;
-    h.push('<div class="card mt16' + (lib.pinned ? ' lib-pinned' : '') + '"><div class="lib"><div class="lib-main">');
-    h.push('<div class="lib-name">' + (lib.pinned ? '<span class="lib-pin on" title="已置顶">' + icon('pin') + '</span>' : '') + esc(lib.name) + (lib.enabled ? '' : ' <span class="badge muted">已停用</span>') + '</div>');
+    h.push('<div class="card mt16 lib-card" data-lib-id="' + esc(lib.id) + '"><div class="lib">' +
+      '<span class="drag-handle" draggable="true" data-drag-lib="' + esc(lib.id) + '" title="按住拖动调整顺序">' + icon('grip') + '</span>' +
+      '<div class="lib-main">');
+    h.push('<div class="lib-name">' + esc(lib.name) + (lib.enabled ? '' : ' <span class="badge muted">已停用</span>') + '</div>');
     h.push('<div class="lib-meta"><span class="pill">' + icon('folder') + '夸克 ' + esc(lib.remote_path || ('fid:' + lib.remote_fid)) + '</span><span class="pill">本地 ' + esc(lib.local_subdir) + '</span><span class="pill">' + (lib.file_count || 0) + ' 个视频已生成</span></div>');
     h.push('<div class="lib-scan">' + (s ? '<span>上次生成 ' + fmtTime(s.at) + '</span>' + libScanBadges(s) : '尚未生成过') + '</div>');
-    h.push('</div><div class="lib-actions">' + libActionsHtml(lib, s, c.syncing) + '</div></div></div>');
+    h.push('</div><div class="lib-actions">' + libActionsHtml(lib, s, c.syncing, idx) + '</div></div></div>');
   });
   return h.join('');
 }
@@ -444,7 +465,6 @@ function openEditLib(id) {
     '<div class="modal-body">' +
       '<div class="field"><label>显示名称</label><input class="input" id="el-name" value="' + esc(lib.name) + '"></div>' +
       '<div class="field mt12"><label>本地子目录名</label><input class="input" id="el-sub" value="' + esc(lib.local_subdir) + '"><div class="hint">STRM 会生成到 本地目录/子目录名 下。修改后重新生成，旧的 .strm 会被安全清理。</div></div>' +
-      '<label class="row mt12" style="cursor:pointer"><input type="checkbox" id="el-pinned"' + (lib.pinned ? ' checked' : '') + '><span>置顶显示（排在媒体库列表最前）</span></label>' +
       '<label class="row mt12" style="cursor:pointer"><input type="checkbox" id="el-enabled"' + (lib.enabled ? ' checked' : '') + '><span>启用定时生成</span></label>' +
     '</div>' +
     '<div class="modal-foot"><button class="btn ghost" data-action="modal-close">取消</button><button class="btn primary" data-action="edit-lib-save" data-id="' + esc(id) + '">保存</button></div>' +
@@ -462,7 +482,7 @@ function pickerLoad(fid) {
   state.picker.loading = true;
   state.picker.error = '';
   renderPicker();
-  api('GET', '/api/files?fid=' + encodeURIComponent(fid)).then(function (res) {
+  api('GET', '/api/files?fid=' + encodeURIComponent(fid) + '&probe=0').then(function (res) {
     state.picker.entries = (res.entries || []).filter(function (e) { return e.dir; });
     state.picker.loading = false;
     renderPicker();
@@ -562,31 +582,34 @@ function sortTh(label, key, fid) {
   var mark = active ? (st.dir === 'asc' ? '▲' : '▼') : '↕';
   return '<th class="sortable' + (active ? ' active' : '') + '" data-action="files-sort" data-key="' + key + '" data-fid="' + esc(fid) + '" title="点击切换升序 / 降序（仅对当前目录生效）">' + label + '<span class="sort-mark">' + mark + '</span></th>';
 }
-// currentLibrary 返回当前网盘目录本身对应的媒体库（当前目录是媒体库根目录）。
-// 这就是「第 2 级目录」：它里面的子文件夹是直接装着视频的剧集/电影文件夹。
-function currentLibrary() {
-  var st = state.files && state.files.stack;
-  if (!st || !st.length) return null;
-  var fid = st[st.length - 1].fid;
+// ownerLibrary 返回当前目录往上最近的祖先媒体库（含当前目录自身），以及从该库根到当前目录的相对路径。
+// 用于把某一行的「生成STRM」合并进所属媒体库的清单，支持媒体库里多套一层目录的情况。
+function ownerLibrary() {
+  var st = (state.files && state.files.stack) || [];
   var libs = (state.config && state.config.libraries) || [];
-  var found = null;
-  libs.forEach(function (l) { if (l.remote_fid === fid) found = l; });
-  return found;
+  for (var i = st.length - 1; i >= 1; i--) {
+    var found = null;
+    libs.forEach(function (l) { if (l.remote_fid === st[i].fid) found = l; });
+    if (found) return { lib: found, rel: st.slice(i + 1).map(function (t) { return t.name; }) };
+  }
+  return null;
 }
 // genStrmForFolder 生成某个文件夹行的 STRM：
-// - 当前目录是媒体库根目录（第 2 级）：只生成该子文件夹（某部剧/电影）的 STRM，归入当前媒体库；
-// - 第 3 级及以上：该文件夹已是媒体库则整库生成，否则先自动设为媒体库再生成。
+// - 该文件夹本身已是媒体库：整库生成；
+// - 它在某个祖先媒体库内（如 RY/电影/熊出没）：只生成该子目录的 STRM，合并进所属媒体库，其它子目录不动；
+// - 不在任何媒体库内：先自动设为媒体库再整库生成。
 function genStrmForFolder(fid, name, btn) {
   if (btn) { btn.disabled = true; btn.innerHTML = '<span class="spin"></span>生成中…'; }
-  var parentLib = currentLibrary();
+  var owner = ownerLibrary();
   var libs = (state.config && state.config.libraries) || [];
   var existing = null;
   libs.forEach(function (l) { if (l.remote_fid === fid) existing = l; });
   var p;
-  if (parentLib) {
-    p = api('POST', '/api/scan', { force: false, library_id: parentLib.id, sub_fid: fid, sub_name: name });
-  } else if (existing) {
+  if (existing) {
     p = api('POST', '/api/libraries/' + encodeURIComponent(existing.id) + '/scan', { force: false });
+  } else if (owner) {
+    var relParts = owner.rel.concat([name]);
+    p = api('POST', '/api/scan', { force: false, library_id: owner.lib.id, sub_fid: fid, sub_name: relParts.join('/') });
   } else {
     var path = filesPathOf(state.files.stack) + '/' + name;
     var trail = state.files.stack.slice(1).map(function (t) { return { fid: t.fid, name: t.name }; });
@@ -625,8 +648,8 @@ function pageFiles() {
   var renameOpen = !!(f.renameOpen && state.rename.fid);
   // 只有当前目录里直接放着视频文件时才显示「智能重命名」（仅包含子文件夹的目录不显示）
   var hasDirectVideo = (f.entries || []).some(function (e) { return !e.dir && e.is_video; });
-  // 当前目录是媒体库根目录（第 2 级）时，文件夹行只显示「生成STRM」，不显示「设为媒体库」
-  var curLib = currentLibrary();
+  // 第 2 级目录（子文件夹直接装着视频）的文件夹行只显示「生成STRM」，不显示「设为媒体库」
+  var level2 = f.level2 === true;
   var allChecked = list.length > 0 && list.every(function (e) { return sel[e.fid] !== undefined; });
   var h = [];
   h.push('<div class="page-head"><div><h1>夸克网盘</h1><p class="sub">进入放有剧集视频的文件夹后，右上角会出现「智能重命名」；文件夹行可「设为媒体库」或直接「生成STRM」；勾选后可批量删除，右键有更多操作。</p></div>' +
@@ -657,7 +680,7 @@ function pageFiles() {
       var rowAttrs = ' data-fid="' + esc(e.fid) + '" data-name="' + esc(e.name) + '" data-dir="' + (e.dir ? '1' : '0') + '" data-video="' + (e.is_video ? '1' : '0') + '"';
       h.push('<tr data-row="1"' + rowAttrs + '><td><input type="checkbox" class="file-check" data-fid="' + esc(e.fid) + '" data-name="' + esc(e.name) + '" data-dir="' + (e.dir ? '1' : '0') + '"' + (sel[e.fid] !== undefined ? ' checked' : '') + '></td><td><div class="t-name ' + (e.dir ? 'dir' : '') + '">' + icon(ic) + nameHtml + '</div></td><td class="nowrap muted small">' + (e.dir ? '—' : fmtSize(e.size)) + '</td><td class="nowrap muted small">' + fmtTime(e.updated_at) + '</td><td><div class="t-actions">');
       if (e.dir) {
-        if (!curLib) h.push('<button class="btn ghost sm" data-action="lib-from-dir"' + rowAttrs + '>' + icon('film') + '设为媒体库</button>');
+        if (!level2) h.push('<button class="btn ghost sm" data-action="lib-from-dir"' + rowAttrs + '>' + icon('film') + '设为媒体库</button>');
         h.push('<button class="btn ghost sm" data-action="gen-strm-row"' + rowAttrs + '>' + icon('refresh') + '生成STRM</button>');
       } else if (e.is_video) {
         h.push('<button class="btn ghost sm" data-action="copy-stream"' + rowAttrs + '>' + icon('link') + '复制播放链接</button>');
@@ -682,6 +705,7 @@ function loadFiles(fid) {
     f.loaded = true;
     f.loading = false;
     f.entries = res.entries || [];
+    f.level2 = res.level2 === true;
     f.selected = {};
     renderApp();
   }).catch(function (err) {
@@ -724,7 +748,7 @@ function renderCtxMenu() {
   var items = [];
   if (c.dir === '1') {
     items.push(['ctx-open', '打开', 'folder']);
-    if (!currentLibrary()) items.push(['lib-from-dir', '设为媒体库', 'film']);
+    if (!(state.files && state.files.level2)) items.push(['lib-from-dir', '设为媒体库', 'film']);
     items.push(['gen-strm-row', '生成STRM', 'refresh']);
   } else if (c.video === '1') {
     items.push(['copy-stream', '复制播放链接', 'link']);
@@ -1196,6 +1220,83 @@ function renderQrModal() {
     '</div></div>';
 }
 
+// ---------------- 媒体库拖动排序 ----------------
+function clearDropMarks() {
+  Array.prototype.forEach.call(document.querySelectorAll('.drop-before,.drop-after'), function (el) {
+    el.classList.remove('drop-before', 'drop-after');
+  });
+}
+function clearDragMarks() {
+  clearDropMarks();
+  Array.prototype.forEach.call(document.querySelectorAll('.dragging'), function (el) {
+    el.classList.remove('dragging');
+  });
+}
+function libDragRow(ev) {
+  var t = ev.target;
+  if (!t || !t.closest) return null;
+  return t.closest('.lib-row[data-lib-id],.lib-card[data-lib-id]');
+}
+document.addEventListener('dragstart', function (ev) {
+  var h = ev.target && ev.target.closest ? ev.target.closest('[data-drag-lib]') : null;
+  if (!h) return;
+  state.dragLibId = h.getAttribute('data-drag-lib');
+  var row = h.closest('.lib-row[data-lib-id],.lib-card[data-lib-id]');
+  if (row) row.classList.add('dragging');
+  document.body.classList.add('lib-dragging');
+  if (ev.dataTransfer) {
+    ev.dataTransfer.effectAllowed = 'move';
+    try { ev.dataTransfer.setData('text/plain', state.dragLibId); } catch (e) {}
+    try { ev.dataTransfer.setDragImage(row || h, 16, 16); } catch (e) {}
+  }
+});
+document.addEventListener('dragover', function (ev) {
+  if (!state.dragLibId) return;
+  var row = libDragRow(ev);
+  if (!row) return;
+  if (row.getAttribute('data-lib-id') === state.dragLibId) { clearDropMarks(); return; }
+  ev.preventDefault();
+  if (ev.dataTransfer) ev.dataTransfer.dropEffect = 'move';
+  var r = row.getBoundingClientRect();
+  var after = ev.clientY > r.top + r.height / 2;
+  clearDropMarks();
+  row.classList.add(after ? 'drop-after' : 'drop-before');
+});
+document.addEventListener('drop', function (ev) {
+  if (!state.dragLibId) return;
+  var row = libDragRow(ev);
+  if (!row) return;
+  ev.preventDefault();
+  var dragId = state.dragLibId;
+  var targetId = row.getAttribute('data-lib-id');
+  var after = row.classList.contains('drop-after');
+  clearDragMarks();
+  state.dragLibId = null;
+  document.body.classList.remove('lib-dragging');
+  if (dragId === targetId) return;
+  var libs = ((state.config && state.config.libraries) || []).slice();
+  var from = -1;
+  libs.forEach(function (l, i) { if (l.id === dragId) from = i; });
+  if (from < 0) return;
+  var moved = libs.splice(from, 1)[0];
+  var to = -1;
+  libs.forEach(function (l, i) { if (l.id === targetId) to = i; });
+  if (to < 0) return;
+  if (after) to += 1;
+  libs.splice(to, 0, moved);
+  var oldIds = ((state.config && state.config.libraries) || []).map(function (l) { return l.id; }).join(',');
+  var newIds = libs.map(function (l) { return l.id; }).join(',');
+  if (oldIds === newIds) return;
+  state.config.libraries = libs;
+  renderApp();
+  saveLibOrder(libs.map(function (l) { return l.id; }));
+});
+document.addEventListener('dragend', function () {
+  clearDragMarks();
+  state.dragLibId = null;
+  document.body.classList.remove('lib-dragging');
+});
+
 // ---------------- 事件 ----------------
 document.addEventListener('click', function (e) {
   var el = e.target.closest('[data-action]');
@@ -1272,16 +1373,9 @@ function handleAction(a, id, el, ev) {
       if (cb) cb();
       break;
     }
-    case 'pin-lib': {
-      var plib = null;
-      ((state.config && state.config.libraries) || []).forEach(function (l) { if (l.id === id) plib = l; });
-      if (!plib) { toast('媒体库不存在', 'err'); break; }
-      api('PUT', '/api/libraries/' + encodeURIComponent(id), { pinned: !plib.pinned }).then(function () {
-        toast(plib.pinned ? '已取消置顶「' + plib.name + '」' : '已置顶「' + plib.name + '」', 'ok');
-        reloadConfig();
-      }).catch(function (err) { toast(err.message, 'err'); });
+    case 'move-lib-up':
+      moveLibrary(id, -1);
       break;
-    }
     case 'toggle-lib-layout': {
       var nextCompact = !libsCompactPref();
       try { localStorage.setItem('qs_libs_compact', nextCompact ? '1' : '0'); } catch (e) {}
@@ -1295,7 +1389,6 @@ function handleAction(a, id, el, ev) {
       var payload = {
         name: ($('el-name') || {}).value || '',
         local_subdir: ($('el-sub') || {}).value || '',
-        pinned: !!($('el-pinned') && $('el-pinned').checked),
         enabled: !!($('el-enabled') && $('el-enabled').checked)
       };
       api('PUT', '/api/libraries/' + encodeURIComponent(id), payload).then(function () {

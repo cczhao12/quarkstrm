@@ -188,6 +188,39 @@ func TestSyncSubtreeKeepsSiblings(t *testing.T) {
 	}
 }
 
+func TestSyncSubtreeNestedPathKeepsSiblings(t *testing.T) {
+	st, strmDir := newEnv(t)
+	fl := &fakeLister{dirs: map[string][]quark.File{
+		"root": {dir("dm", "电影"), dir("da", "动画系列")},
+		"dm":   {dir("d1", "熊出没")},
+		"d1":   {file("a1", "熊出没.S01E01.mp4")},
+		"da":   {dir("d2", "萌鸡小队")},
+		"d2":   {file("b1", "萌鸡小队.S01E01.mp4")},
+	}}
+	lib := store.Library{ID: "lib1", Name: "RY", RemoteFID: "root", LocalSubdir: "RY"}
+	if sum := SyncLibrary(context.Background(), fl, st, lib, false, buildURL); sum.Added != 2 || sum.Error != "" {
+		t.Fatalf("initial sync = %+v", sum)
+	}
+	// 多套一层的媒体库：对「电影/熊出没」做子目录生成，新增一集
+	fl.dirs["d1"] = []quark.File{file("a1", "熊出没.S01E01.mp4"), file("a2", "熊出没.S01E02.mp4")}
+	sum := SyncSubtree(context.Background(), fl, st, lib, "d1", "电影/熊出没", false, buildURL)
+	if sum.Error != "" || sum.Added != 1 || sum.Removed != 0 || sum.Total != 2 {
+		t.Fatalf("nested subtree sync = %+v", sum)
+	}
+	if _, err := os.Stat(filepath.Join(strmDir, "RY", "电影", "熊出没", "熊出没.S01E02.strm")); err != nil {
+		t.Fatalf("nested strm missing: %v", err)
+	}
+	m := st.Manifest("lib1")
+	if len(m) != 3 {
+		t.Fatalf("manifest = %v", m)
+	}
+	for _, rel := range []string{"RY/电影/熊出没/熊出没.S01E01.strm", "RY/电影/熊出没/熊出没.S01E02.strm", "RY/动画系列/萌鸡小队/萌鸡小队.S01E01.strm"} {
+		if _, ok := m[rel]; !ok {
+			t.Fatalf("manifest missing %s: %v", rel, m)
+		}
+	}
+}
+
 func TestSanitizeSegment(t *testing.T) {
 	cases := map[string]string{
 		"正常名字":           "正常名字",
