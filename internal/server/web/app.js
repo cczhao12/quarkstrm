@@ -86,11 +86,36 @@ function toast(msg, type) {
   }, 3800);
 }
 
+// copyText 复制文本到剪贴板：局域网 http 不是安全上下文，navigator.clipboard 不可用，
+// 因此优先用 textarea + execCommand('copy') 兜底，成功后只弹一个「已复制」气泡。
 function copyText(text) {
+  function legacyCopy() {
+    var ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', '');
+    ta.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0';
+    document.body.appendChild(ta);
+    try {
+      ta.focus();
+      ta.select();
+      ta.setSelectionRange(0, text.length);
+      var ok = document.execCommand('copy');
+      document.body.removeChild(ta);
+      if (ok) { toast('已复制', 'ok'); return true; }
+      return false;
+    } catch (e) {
+      if (ta.parentNode) ta.parentNode.removeChild(ta);
+      return false;
+    }
+  }
+  function fallback() {
+    if (legacyCopy()) return;
+    window.prompt('自动复制失败，请手动复制：', text);
+  }
   if (navigator.clipboard && window.isSecureContext) {
-    navigator.clipboard.writeText(text).then(function () { toast('已复制到剪贴板', 'ok'); }, function () { window.prompt('复制下面的地址：', text); });
+    navigator.clipboard.writeText(text).then(function () { toast('已复制', 'ok'); }, fallback);
   } else {
-    window.prompt('复制下面的地址：', text);
+    fallback();
   }
 }
 

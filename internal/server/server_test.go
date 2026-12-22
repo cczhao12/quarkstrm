@@ -100,6 +100,11 @@ func newMockQ(t *testing.T) *mockQ {
 		if !strings.Contains(r.Header.Get("User-Agent"), "quark-cloud-drive") {
 			t.Errorf("CDN missing quark UA: %q", r.Header.Get("User-Agent"))
 		}
+		// 真实夸克 CDN 对 HEAD 直接返回 403，HEAD 探测必须走 GET Range: bytes=0-0
+		if r.Method == http.MethodHead {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
 		payload := []byte("0123456789abcdefghij")
 		w.Header().Set("Content-Type", "video/mp4")
 		w.Header().Set("Accept-Ranges", "bytes")

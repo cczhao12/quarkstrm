@@ -210,12 +210,6 @@ func (s *Server) fetchRangeChunk(ctx context.Context, fid string, link linkEntry
 	return nil, link, errors.New("拉取分块失败")
 }
 
-type chunkResult struct {
-	resp *http.Response
-	link linkEntry
-	err  error
-}
-
 // proxySingle 是单连接透传：用于 bytes=-N 等少见 Range 形式。
 func (s *Server) proxySingle(w http.ResponseWriter, r *http.Request, fid, name string, link linkEntry) {
 	ctx := r.Context()
@@ -263,11 +257,13 @@ func (s *Server) proxySingle(w http.ResponseWriter, r *http.Request, fid, name s
 	_, _ = io.CopyBuffer(w, resp.Body, buf)
 }
 
-// proxyHead 用单次 HEAD 请求返回文件头（大小、类型、是否支持 Range）。
+// proxyHead 返回文件头（大小、类型、是否支持 Range）。
+// 夸克 CDN 对 HEAD 请求直接返回 403，因此改用 GET Range: bytes=0-0 探测：
+// 从 206 的 Content-Range 取出总大小，再合成标准的 200 响应头。
 func (s *Server) proxyHead(w http.ResponseWriter, r *http.Request, fid, name string, link linkEntry) {
 	ctx := r.Context()
 	for attempt := 0; attempt < 2; attempt++ {
-		resp, err := s.Quark().DoCDNAs(ctx, http.MethodHead, link.URL, nil, link.Cookie)
+		resp, err := s.Quark().DoCDNFresh(ctx, http.MethodGet, link.URL, http.Header{"Range": {"bytes=0-0"}}, link.Cookie)
 		if err != nil {
 			http.Error(w, "请求夸克 CDN 失败: "+err.Error(), http.StatusBadGateway)
 			return
@@ -284,17 +280,33 @@ func (s *Server) proxyHead(w http.ResponseWriter, r *http.Request, fid, name str
 			continue
 		}
 		defer resp.Body.Close()
-		for _, k := range []string{"Content-Type", "Content-Length", "Accept-Ranges", "Last-Modified", "ETag"} {
-			if v := resp.Header.Get(k); v != "" {
-				w.Header().Set(k, v)
-			}
+		if resp.StatusCode != http.StatusPartialContent && resp.StatusCode != http.StatusOK {
+			http.Error(w, fmt.Sprintf("夸克 CDN 返回异常状态 %d", resp.StatusCode), http.StatusBadGateway)
+			return
 		}
-		if w.Header().Get("Content-Type") == "" {
-			w.Header().Set("Content-Type", mimeByExt(name))
+		ct := resp.Header.Get("Content-Type")
+		if ct == "" {
+			ct = mimeByExt(name)
+		}
+		total := int64(-1)
+		if v, ok := parseContentRangeTotal(resp.Header.Get("Content-Range")); ok {
+			total = v
+		} else if resp.ContentLength > 0 {
+			total = resp.ContentLength
+		}
+		w.Header().Set("Content-Type", ct)
+		if total >= 0 {
+			w.Header().Set("Content-Length", strconv.FormatInt(total, 10))
+		}
+		if v := resp.Header.Get("Last-Modified"); v != "" {
+			w.Header().Set("Last-Modified", v)
+		}
+		if v := resp.Header.Get("ETag"); v != "" {
+			w.Header().Set("ETag", v)
 		}
 		w.Header().Set("Accept-Ranges", "bytes")
 		w.Header().Set("Cache-Control", "no-store")
-		w.WriteHeader(resp.StatusCode)
+		w.WriteHeader(http.StatusOK)
 		return
 	}
 }
@@ -386,36 +398,19 @@ func (s *Server) proxyChunked(w http.ResponseWriter, r *http.Request, fid, name 
 		if need > streamChunkSize {
 			need = streamChunkSize
 		}
-		// 预取下一块（新连接），与当前块发送并行
-		nextPos := pos + need
-		var nextCh chan chunkResult
-		if nextPos <= end {
-			nextCh = make(chan chunkResult, 1)
-			go func(p int64, lk linkEntry) {
-				resp, nl, err := s.fetchRangeChunk(ctx, fid, lk, p, end)
-				nextCh <- chunkResult{resp: resp, link: nl, err: err}
-			}(nextPos, link)
-		}
+		// 顺序发送当前块；下一块等当前块发完再拉取（每块仍用新连接）。
+		// 不做并发预取：夸克对非会员会按账号/IP 限制总带宽，预取会和当前块抢带宽，
+		// 反而把正在播放的这一块拖慢一半。
 		written, werr := io.CopyN(w, cur.Body, need)
 		cur.Body.Close()
 		pos += written
-		if nextCh == nil {
+		if written < need || werr != nil || pos > end {
 			return
 		}
-		res := <-nextCh
-		if written < need || werr != nil {
-			// 客户端提前断开或上游提前结束：丢弃预取块
-			if res.resp != nil {
-				res.resp.Body.Close()
-			}
+		cur, link, err = s.fetchRangeChunk(ctx, fid, link, pos, end)
+		if err != nil {
 			return
 		}
-		if res.err != nil {
-			// 响应头已经发出，只能断开连接让播放器重试
-			return
-		}
-		link = res.link
-		cur = res.resp
 		if cur.StatusCode != http.StatusPartialContent {
 			cur.Body.Close()
 			return
