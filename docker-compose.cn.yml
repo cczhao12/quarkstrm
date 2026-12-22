@@ -10,6 +10,7 @@ services:
         RUNTIME_IMAGE: docker.m.daocloud.io/library/alpine:3.21
         VERSION: "0.1.0"
     container_name: quarkstrm
+    user: "0:0"
     restart: unless-stopped
     ports:
       - "28090:28090"

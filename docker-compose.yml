@@ -3,19 +3,15 @@
 services:
   quarkstrm:
     image: ghcr.io/cczhao12/quarkstrm:latest
-    build:
-      context: .
-      args:
-        VERSION: "0.1.0"
     container_name: quarkstrm
+    # 以 root 运行容器，避免 NAS 上挂载目录（./data、/vol1/1000/media/quarkstrm）属主不是 10001 时无写权限
+    user: "0:0"
     restart: unless-stopped
     ports:
       - "28090:28090"
     volumes:
       - ./data:/app/data
-      - ./strm:/app/strm
-      # 想输出到 NAS 其它目录：把上一行改成 - /vol1/1000/media/strm:/app/strm（容器内仍为 /app/strm），
-      # 或额外挂载其它目录后在界面「STRM 输出目录」里填容器内的绝对路径
+      - /vol1/1000/media/quarkstrm:/app/strm
     environment:
       TZ: Asia/Shanghai
       QSTRM_PORT: "28090"
