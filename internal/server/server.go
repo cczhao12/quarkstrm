@@ -19,8 +19,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"quarkstrm/internal/quark"
-	"quarkstrm/internal/store"
+	"github.com/cczhao12/quarkstrm/internal/quark"
+	"github.com/cczhao12/quarkstrm/internal/store"
 )
 
 //go:embed web

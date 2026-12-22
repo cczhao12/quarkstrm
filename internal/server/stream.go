@@ -13,7 +13,7 @@ import (
 	"sync"
 	"time"
 
-	"quarkstrm/internal/store"
+	"github.com/cczhao12/quarkstrm/internal/store"
 )
 
 const linkTTL = 2 * time.Minute

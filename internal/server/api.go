@@ -12,9 +12,9 @@ import (
 	"strings"
 	"time"
 
-	"quarkstrm/internal/quark"
-	"quarkstrm/internal/rename"
-	"quarkstrm/internal/store"
+	"github.com/cczhao12/quarkstrm/internal/quark"
+	"github.com/cczhao12/quarkstrm/internal/rename"
+	"github.com/cczhao12/quarkstrm/internal/store"
 )
 
 // quarkErr 把夸克客户端错误转成合适的 HTTP 状态码与提示。

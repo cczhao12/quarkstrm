@@ -10,7 +10,7 @@ import (
 	"strconv"
 	"time"
 
-	"quarkstrm/internal/server"
+	"github.com/cczhao12/quarkstrm/internal/server"
 )
 
 // version 可在编译时通过 -ldflags "-X main.version=x.y.z" 覆盖。

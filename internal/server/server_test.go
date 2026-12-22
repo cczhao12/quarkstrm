@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"quarkstrm/internal/quark"
+	"github.com/cczhao12/quarkstrm/internal/quark"
 )
 
 type mockQ struct {

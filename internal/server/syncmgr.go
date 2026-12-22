@@ -8,9 +8,9 @@ import (
 	"strings"
 	"time"
 
-	"quarkstrm/internal/quark"
-	"quarkstrm/internal/store"
-	"quarkstrm/internal/strm"
+	"github.com/cczhao12/quarkstrm/internal/quark"
+	"github.com/cczhao12/quarkstrm/internal/store"
+	"github.com/cczhao12/quarkstrm/internal/strm"
 )
 
 type scanResult struct {
