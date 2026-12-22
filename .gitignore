@@ -1,0 +1,15 @@
+data/
+strm/
+dist/
+*.log
+*.exe
+.DS_Store
+
+# 本地构建与运行数据（含密钥/加密 Cookie），绝不入库
+data/
+strm/
+dist/
+*.exe
+*.log
+config.json
+secret.key

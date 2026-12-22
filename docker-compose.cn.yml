@@ -1,0 +1,23 @@
+# 国内网络用这个文件构建：docker compose -f docker-compose.cn.yml up -d --build
+# 如果 daocloud 镜像源不通，把下面两个地址换成你能访问的 Docker 镜像加速地址即可
+services:
+  quarkstrm:
+    image: quarkstrm:latest
+    build:
+      context: .
+      args:
+        GO_IMAGE: docker.m.daocloud.io/library/golang:1.25-alpine
+        RUNTIME_IMAGE: docker.m.daocloud.io/library/alpine:3.21
+        VERSION: "0.1.0"
+    container_name: quarkstrm
+    restart: unless-stopped
+    ports:
+      - "28090:28090"
+    volumes:
+      - ./data:/app/data
+      - ./strm:/app/strm
+      # 想输出到 NAS 其它目录：把上一行改成 - /vol1/1000/media/strm:/app/strm（容器内仍为 /app/strm），
+      # 或额外挂载其它目录后在界面「STRM 输出目录」里填容器内的绝对路径
+    environment:
+      TZ: Asia/Shanghai
+      QSTRM_PORT: "28090"

@@ -1,0 +1,461 @@
+// Package store 负责本地持久化：配置、加密 Cookie、STRM 清单、播放记录与重命名历史。
+// 全部使用 JSON 文件 + 内存互斥锁，单进程运行足够可靠，零第三方依赖。
+package store
+
+import (
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+)
+
+// ScanSummary 是一次媒体库同步的结果摘要。
+type ScanSummary struct {
+	At         int64  `json:"at"`
+	Added      int    `json:"added"`
+	Updated    int    `json:"updated"`
+	Removed    int    `json:"removed"`
+	Unchanged  int    `json:"unchanged"`
+	Total      int    `json:"total"`
+	Warning    string `json:"warning,omitempty"`
+	Error      string `json:"error,omitempty"`
+	DurationMS int64  `json:"duration_ms"`
+}
+
+// TrailItem 是定位夸克文件夹的路径片段（用于界面面包屑跳转）。
+type TrailItem struct {
+	Fid  string `json:"fid"`
+	Name string `json:"name"`
+}
+
+// Library 是一个「夸克文件夹 → 本地 STRM 子目录」的同步映射。
+type Library struct {
+	ID          string       `json:"id"`
+	Name        string       `json:"name"`
+	RemoteFID   string       `json:"remote_fid"`
+	RemotePath  string       `json:"remote_path"`
+	Trail       []TrailItem  `json:"trail,omitempty"` // 从根到 RemoteFID 的完整路径（含 fid），旧数据可为空
+	LocalSubdir string       `json:"local_subdir"`
+	Enabled     bool         `json:"enabled"`
+	FileCount   int          `json:"file_count"`
+	LastScan    *ScanSummary `json:"last_scan,omitempty"`
+}
+
+// AccountInfo 是缓存的夸克账号状态。
+type AccountInfo struct {
+	Nickname  string `json:"nickname,omitempty"`
+	Avatar    string `json:"avatar,omitempty"`
+	OK        bool   `json:"ok"`
+	Error     string `json:"error,omitempty"`
+	CheckedAt int64  `json:"checked_at,omitempty"`
+}
+
+// Config 是持久化配置（data/config.json）。
+type Config struct {
+	StreamKey       string       `json:"stream_key,omitempty"`
+	StrmDir         string       `json:"strm_dir,omitempty"` // 用户自定义的 STRM 输出目录（空则用启动参数默认值）
+	CookieEnc       string       `json:"cookie_enc,omitempty"`
+	PublicBaseURL   string       `json:"public_base_url,omitempty"`
+	PlayMode        string       `json:"play_mode"`
+	ScanIntervalMin int          `json:"scan_interval_min"`
+	Libraries       []Library    `json:"libraries"`
+	Account         *AccountInfo `json:"account,omitempty"`
+}
+
+// ManifestEntry 记录一个由本程序生成的 .strm 文件对应的夸克文件。
+type ManifestEntry struct {
+	Fid       string `json:"fid"`
+	Name      string `json:"name"`
+	Size      int64  `json:"size,omitempty"`
+	UpdatedAt int64  `json:"updated_at,omitempty"`
+}
+
+// PlayRecord 是最近播放记录。
+type PlayRecord struct {
+	Fid    string `json:"fid"`
+	Name   string `json:"name"`
+	Mode   string `json:"mode"`
+	UA     string `json:"ua,omitempty"`
+	At     int64  `json:"at"`
+	Status int    `json:"status"`
+}
+
+// State 是运行态数据（data/state.json），可重建但保留可避免重复生成。
+type State struct {
+	Manifests map[string]map[string]ManifestEntry `json:"manifests"`
+	Plays     []PlayRecord                        `json:"plays,omitempty"`
+}
+
+// RenameItem 是一次重命名中的单个文件结果。
+type RenameItem struct {
+	Fid     string `json:"fid"`
+	DirFid  string `json:"dir_fid,omitempty"`
+	OldName string `json:"old_name"`
+	NewName string `json:"new_name"`
+	OK      bool   `json:"ok"`
+	Message string `json:"message,omitempty"`
+}
+
+// RenameBatch 是一次「应用重命名」的批次记录，可用于撤销。
+type RenameBatch struct {
+	ID         string       `json:"id"`
+	At         int64        `json:"at"`
+	FolderFid  string       `json:"folder_fid"`
+	FolderPath string       `json:"folder_path"`
+	Series     string       `json:"series"`
+	Items      []RenameItem `json:"items"`
+	Undone     bool         `json:"undone,omitempty"`
+	UndoneAt   int64        `json:"undone_at,omitempty"`
+	UndoOK     int          `json:"undo_ok,omitempty"`
+	UndoFail   int          `json:"undo_fail,omitempty"`
+}
+
+// Store 是持久化存储。
+type Store struct {
+	mu         sync.Mutex
+	dataDir    string
+	strmDir    string
+	key        []byte
+	cfg        Config
+	state      State
+	renames    []RenameBatch
+	cfgPath    string
+	statePath  string
+	renamePath string
+	keyPath    string
+}
+
+// Open 加载（或初始化）数据目录。
+func Open(dataDir, strmDir string) (*Store, error) {
+	for _, d := range []string{dataDir, strmDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			return nil, fmt.Errorf("创建目录 %s 失败: %w", d, err)
+		}
+	}
+	s := &Store{
+		dataDir:    dataDir,
+		strmDir:    strmDir,
+		cfgPath:    filepath.Join(dataDir, "config.json"),
+		statePath:  filepath.Join(dataDir, "state.json"),
+		renamePath: filepath.Join(dataDir, "renames.json"),
+		keyPath:    filepath.Join(dataDir, "secret.key"),
+	}
+	key, err := loadOrCreateKey(s.keyPath)
+	if err != nil {
+		return nil, err
+	}
+	s.key = key
+
+	s.cfg = Config{PlayMode: "proxy", ScanIntervalMin: 30}
+	if err := readJSON(s.cfgPath, &s.cfg); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("读取配置失败: %w", err)
+	}
+	if s.cfg.PlayMode == "" {
+		s.cfg.PlayMode = "proxy"
+	}
+	if s.cfg.Libraries == nil {
+		s.cfg.Libraries = []Library{}
+	}
+	// 用户在界面里自定义过 STRM 目录则优先使用；目录不可用（如挂载丢失）时回退到启动参数默认目录
+	if d := strings.TrimSpace(s.cfg.StrmDir); d != "" {
+		if err := os.MkdirAll(d, 0o755); err == nil {
+			s.strmDir = d
+		}
+	}
+	s.state = State{Manifests: map[string]map[string]ManifestEntry{}}
+	if err := readJSON(s.statePath, &s.state); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("读取状态失败: %w", err)
+	}
+	if s.state.Manifests == nil {
+		s.state.Manifests = map[string]map[string]ManifestEntry{}
+	}
+	if err := readJSON(s.renamePath, &s.renames); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("读取重命名历史失败: %w", err)
+	}
+	return s, nil
+}
+
+// DataDir 返回数据目录。
+func (s *Store) DataDir() string { return s.dataDir }
+
+// StrmDir 返回当前 STRM 输出目录。
+func (s *Store) StrmDir() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.strmDir
+}
+
+// SetStrmDir 修改 STRM 输出目录：必须是绝对路径、可创建且可写，成功后持久化。
+func (s *Store) SetStrmDir(dir string) error {
+	dir = strings.TrimSpace(dir)
+	if dir == "" {
+		return errors.New("STRM 目录不能为空")
+	}
+	if !filepath.IsAbs(dir) {
+		return errors.New("请填写绝对路径，例如 /vol1/1000/media/strm")
+	}
+	dir = filepath.Clean(dir)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return fmt.Errorf("无法创建目录 %s: %v", dir, err)
+	}
+	f, err := os.CreateTemp(dir, ".qstrm-write-test-*")
+	if err != nil {
+		return fmt.Errorf("目录不可写 %s: %v", dir, err)
+	}
+	name := f.Name()
+	_ = f.Close()
+	_ = os.Remove(name)
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if filepath.Clean(s.strmDir) == dir {
+		s.cfg.StrmDir = dir
+		return writeJSON(s.cfgPath, &s.cfg)
+	}
+	oldCfg, oldDir := s.cfg, s.strmDir
+	s.cfg.StrmDir = dir
+	s.strmDir = dir
+	if err := writeJSON(s.cfgPath, &s.cfg); err != nil {
+		s.cfg, s.strmDir = oldCfg, oldDir
+		return fmt.Errorf("保存配置失败: %v", err)
+	}
+	return nil
+}
+
+func loadOrCreateKey(path string) ([]byte, error) {
+	if b, err := os.ReadFile(path); err == nil {
+		if len(b) == 32 {
+			return b, nil
+		}
+	}
+	key := make([]byte, 32)
+	if _, err := rand.Read(key); err != nil {
+		return nil, err
+	}
+	if err := os.WriteFile(path, key, 0o600); err != nil {
+		return nil, fmt.Errorf("写入密钥文件失败: %w", err)
+	}
+	return key, nil
+}
+
+func readJSON(path string, v any) error {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	if len(strings.TrimSpace(string(b))) == 0 {
+		return nil
+	}
+	return json.Unmarshal(b, v)
+}
+
+func writeJSON(path string, v any) error {
+	b, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		return err
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+
+// RandomHex 返回 n 字节随机数的十六进制字符串。
+func RandomHex(n int) string {
+	b := make([]byte, n)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+// ---------- 配置 ----------
+
+// Config 返回配置副本。
+func (s *Store) Config() Config {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c := s.cfg
+	c.Libraries = append([]Library(nil), s.cfg.Libraries...)
+	if s.cfg.Account != nil {
+		a := *s.cfg.Account
+		c.Account = &a
+	}
+	return c
+}
+
+// Update 在锁内修改配置并落盘；fn 返回错误时不保存。
+func (s *Store) Update(fn func(*Config) error) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c := s.cfg
+	c.Libraries = append([]Library(nil), s.cfg.Libraries...)
+	if s.cfg.Account != nil {
+		a := *s.cfg.Account
+		c.Account = &a
+	}
+	if err := fn(&c); err != nil {
+		return err
+	}
+	if c.Libraries == nil {
+		c.Libraries = []Library{}
+	}
+	old := s.cfg
+	s.cfg = c
+	if err := writeJSON(s.cfgPath, &s.cfg); err != nil {
+		s.cfg = old
+		return fmt.Errorf("保存配置失败: %w", err)
+	}
+	return nil
+}
+
+// ---------- Cookie 加解密 ----------
+
+// Encrypt 使用数据目录密钥做 AES-256-GCM 加密，返回 base64。
+func (s *Store) Encrypt(plain string) (string, error) {
+	if plain == "" {
+		return "", nil
+	}
+	block, err := aes.NewCipher(s.key)
+	if err != nil {
+		return "", err
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		return "", err
+	}
+	nonce := make([]byte, gcm.NonceSize())
+	if _, err := rand.Read(nonce); err != nil {
+		return "", err
+	}
+	out := gcm.Seal(nonce, nonce, []byte(plain), nil)
+	return base64.StdEncoding.EncodeToString(out), nil
+}
+
+// Decrypt 解密 Encrypt 的结果。
+func (s *Store) Decrypt(encoded string) (string, error) {
+	if encoded == "" {
+		return "", nil
+	}
+	raw, err := base64.StdEncoding.DecodeString(encoded)
+	if err != nil {
+		return "", err
+	}
+	block, err := aes.NewCipher(s.key)
+	if err != nil {
+		return "", err
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		return "", err
+	}
+	if len(raw) < gcm.NonceSize() {
+		return "", errors.New("密文长度异常")
+	}
+	nonce, ct := raw[:gcm.NonceSize()], raw[gcm.NonceSize():]
+	plain, err := gcm.Open(nil, nonce, ct, nil)
+	if err != nil {
+		return "", err
+	}
+	return string(plain), nil
+}
+
+// ---------- STRM 清单 ----------
+
+// Manifest 返回某个媒体库的清单副本（relPath → 条目）。
+func (s *Store) Manifest(libID string) map[string]ManifestEntry {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := map[string]ManifestEntry{}
+	for k, v := range s.state.Manifests[libID] {
+		out[k] = v
+	}
+	return out
+}
+
+// SetManifest 保存某个媒体库的清单。
+func (s *Store) SetManifest(libID string, m map[string]ManifestEntry) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if m == nil {
+		m = map[string]ManifestEntry{}
+	}
+	s.state.Manifests[libID] = m
+	return writeJSON(s.statePath, &s.state)
+}
+
+// DropManifest 删除某个媒体库的清单记录。
+func (s *Store) DropManifest(libID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.state.Manifests, libID)
+	return writeJSON(s.statePath, &s.state)
+}
+
+// ---------- 播放记录 ----------
+
+// AddPlay 记录一次播放（仅保留最近 30 条）。
+func (s *Store) AddPlay(rec PlayRecord) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.state.Plays = append([]PlayRecord{rec}, s.state.Plays...)
+	if len(s.state.Plays) > 30 {
+		s.state.Plays = s.state.Plays[:30]
+	}
+	_ = writeJSON(s.statePath, &s.state)
+}
+
+// Plays 返回最近播放记录副本。
+func (s *Store) Plays() []PlayRecord {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]PlayRecord(nil), s.state.Plays...)
+}
+
+// ---------- 重命名历史 ----------
+
+// Renames 返回最近的重命名批次（新的在前）。
+func (s *Store) Renames() []RenameBatch {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]RenameBatch, len(s.renames))
+	copy(out, s.renames)
+	return out
+}
+
+// AddRenameBatch 新增一个批次（最多保留 50 个）。
+func (s *Store) AddRenameBatch(b RenameBatch) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.renames = append([]RenameBatch{b}, s.renames...)
+	if len(s.renames) > 50 {
+		s.renames = s.renames[:50]
+	}
+	return writeJSON(s.renamePath, &s.renames)
+}
+
+// UpdateRenameBatch 修改指定批次并落盘。
+func (s *Store) UpdateRenameBatch(id string, fn func(*RenameBatch) error) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.renames {
+		if s.renames[i].ID == id {
+			if err := fn(&s.renames[i]); err != nil {
+				return err
+			}
+			return writeJSON(s.renamePath, &s.renames)
+		}
+	}
+	return errors.New("未找到该重命名记录")
+}
+
+// NowMS 返回当前毫秒时间戳。
+func NowMS() int64 { return time.Now().UnixMilli() }

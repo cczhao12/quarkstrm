@@ -1,0 +1,9 @@
+dist
+data
+strm
+.git
+.github
+.research
+*.log
+*.exe
+启动*.bat

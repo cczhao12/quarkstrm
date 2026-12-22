@@ -1,0 +1,1417 @@
+(function () {
+'use strict';
+
+var ICONS = {
+  grid: '<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>',
+  film: '<rect x="2.5" y="4" width="19" height="16" rx="2.5"/><path d="M7 4v16M17 4v16M2.5 9h4.5M2.5 15h4.5M17 9h4.5M17 15h4.5"/>',
+  folder: '<path d="M3 6.5A2.5 2.5 0 0 1 5.5 4h3.2l2 2.2h7.8A2.5 2.5 0 0 1 21 8.7v8.8A2.5 2.5 0 0 1 18.5 20h-13A2.5 2.5 0 0 1 3 17.5z"/>',
+  wand: '<path d="M15 4V2M15 10V8M11 6H9M21 6h-2M18.4 3.4l-1.4 1.4M18.4 8.6l-1.4-1.4M12.9 5.1 3 15l3 3L15.9 8.1z"/>',
+  gear: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.9.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.9 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.9.3h.1a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.9-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.9v.1a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>',
+  refresh: '<path d="M21 12a9 9 0 1 1-2.6-6.4L21 8M21 3v5h-5"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  trash: '<path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6M10 11v6M14 11v6"/>',
+  link: '<path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7"/><path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/>',
+  video: '<rect x="2.5" y="5" width="14" height="14" rx="2.5"/><path d="m16.5 10 5-3v10l-5-3z"/>',
+  file: '<path d="M14 2.5H7A2.5 2.5 0 0 0 4.5 5v14A2.5 2.5 0 0 0 7 21.5h10a2.5 2.5 0 0 0 2.5-2.5V8z"/><path d="M14 2.5V8h5.5"/>',
+  logout: '<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/>',
+  x: '<path d="M18 6 6 18M6 6l12 12"/>',
+  key: '<circle cx="7.5" cy="15.5" r="4.5"/><path d="m10.7 12.3 8.8-8.8M16 7l3 3M13 10l2 2"/>',
+  shield: '<path d="M12 2.5 4 6v6c0 5 3.4 8.3 8 9.5 4.6-1.2 8-4.5 8-9.5V6z"/><path d="m9 12 2 2 4-4"/>',
+  edit: '<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/>',
+  chevron: '<path d="m9 6 6 6-6 6"/>',
+  down: '<path d="M12 3v12M7 11l5 5 5-5M4 20h16"/>'
+};
+function icon(name) {
+  return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">' + (ICONS[name] || '') + '</svg>';
+}
+function $(id) { return document.getElementById(id); }
+function esc(s) {
+  return String(s == null ? '' : s).replace(/[&<>"']/g, function (ch) {
+    if (ch === '&') return '&amp;';
+    if (ch === '<') return '&lt;';
+    if (ch === '>') return '&gt;';
+    if (ch === '"') return '&quot;';
+    return '&#39;';
+  });
+}
+function pad(n) { return n < 10 ? '0' + n : '' + n; }
+function fmtTime(ms) {
+  if (!ms) return '—';
+  var d = new Date(ms);
+  var s = pad(d.getMonth() + 1) + '-' + pad(d.getDate()) + ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes());
+  if (d.getFullYear() !== (new Date()).getFullYear()) s = d.getFullYear() + '-' + s;
+  return s;
+}
+function fmtSize(bytes) {
+  if (!bytes && bytes !== 0) return '';
+  if (bytes < 1024) return bytes + ' B';
+  var units = ['KB', 'MB', 'GB', 'TB'];
+  var v = bytes / 1024, i = 0;
+  while (v >= 1024 && i < units.length - 1) { v = v / 1024; i++; }
+  return v.toFixed(v >= 100 ? 0 : 1) + ' ' + units[i];
+}
+
+function api(method, path, body) {
+  var opt = { method: method, headers: { 'X-Requested-With': 'quarkstrm' } };
+  if (body !== undefined && body !== null) {
+    opt.headers['Content-Type'] = 'application/json';
+    opt.body = JSON.stringify(body);
+  }
+  return fetch(path, opt).then(function (r) {
+    return r.text().then(function (txt) {
+      var data = {};
+      try { data = txt ? JSON.parse(txt) : {}; } catch (e) { data = { error: txt || ('HTTP ' + r.status) }; }
+      if (!r.ok) {
+        var err = new Error(data.error || ('请求失败（' + r.status + '）'));
+        err.status = r.status;
+        throw err;
+      }
+      return data;
+    });
+  });
+}
+
+function toast(msg, type) {
+  var root = $('toast-root');
+  var d = document.createElement('div');
+  d.className = 'toast ' + (type || '');
+  d.textContent = msg;
+  root.appendChild(d);
+  setTimeout(function () {
+    d.style.opacity = '0';
+    d.style.transition = 'opacity .3s';
+    setTimeout(function () { if (d.parentNode) d.parentNode.removeChild(d); }, 320);
+  }, 3800);
+}
+
+function copyText(text) {
+  if (navigator.clipboard && window.isSecureContext) {
+    navigator.clipboard.writeText(text).then(function () { toast('已复制到剪贴板', 'ok'); }, function () { window.prompt('复制下面的地址：', text); });
+  } else {
+    window.prompt('复制下面的地址：', text);
+  }
+}
+
+// ---------------- 状态 ----------------
+function defaultRename() {
+  return { seq: 0, fid: '', folder_name: '', folder_path: '', series: '', season: '', plan: null, warning: '', loading: false, error: '', checked: {}, edits: {}, applied: null, applying: false, history: [] };
+}
+function defaultFiles() {
+  return { loaded: false, loading: false, error: '', entries: [], selected: {}, renameOpen: false, sorts: {}, stack: [{ fid: '0', name: '夸克网盘' }] };
+}
+var state = {
+  status: null,
+  config: null,
+  view: 'overview',
+  files: defaultFiles(),
+  ctxMenu: null,
+  picker: { open: false, loading: false, error: '', entries: [], trail: [{ fid: '0', name: '夸克网盘' }] },
+  rename: defaultRename(),
+  settings: { base: '', strmDir: '', play_mode: 'proxy', interval: '30', cookieDraft: '' },
+  confirm: null,
+  editLib: null,
+  qr: null
+};
+var qrTimer = null;
+
+// ---------------- 启动（无密码，局域网自用） ----------------
+function boot() {
+  api('GET', '/api/status').then(function (st) {
+    state.status = st;
+    enterApp();
+  }).catch(function (err) {
+    $('app').innerHTML = '<div class="auth-wrap"><div class="auth-card"><div class="auth-logo">Q</div><h1>无法连接服务</h1><p class="sub">' + esc(err.message) + '</p></div></div>';
+  });
+}
+
+function enterApp() {
+  api('GET', '/api/config').then(function (cfg) {
+    state.config = cfg;
+    syncSettingsFromConfig();
+    if (!location.hash || location.hash === '#/' || location.hash === '#') location.hash = '#/overview';
+    applyRoute();
+    if (!state.files.loaded && state.view === 'files') loadFiles(state.files.stack[state.files.stack.length - 1].fid);
+    renderApp();
+    if (cfg.cookie_set && (!cfg.account || !cfg.account.checked_at || Date.now() - cfg.account.checked_at > 10 * 60 * 1000)) {
+      checkAccount(true);
+    }
+  }).catch(function (err) {
+    $('app').innerHTML = '<div class="auth-wrap"><div class="auth-card"><div class="auth-logo">Q</div><h1>无法读取配置</h1><p class="sub">' + esc(err.message) + '</p></div></div>';
+  });
+}
+
+function reloadConfig(render) {
+  return api('GET', '/api/config').then(function (cfg) {
+    state.config = cfg;
+    if (render !== false) renderApp();
+    return cfg;
+  }).catch(function () {});
+}
+
+function syncSettingsFromConfig() {
+  var c = state.config || {};
+  state.settings.base = c.public_base_url || '';
+  state.settings.strmDir = c.strm_dir || '';
+  state.settings.play_mode = c.play_mode || 'proxy';
+  state.settings.interval = String(c.scan_interval_min == null ? 30 : c.scan_interval_min);
+}
+
+function checkAccount(silent) {
+  return api('GET', '/api/account').then(function (res) {
+    if (!res.ok) {
+      if (!silent) toast(res.error || '夸克账号检查失败', 'err');
+    } else if (!silent) {
+      toast('夸克账号正常：' + (res.account && res.account.nickname ? res.account.nickname : '已登录'), 'ok');
+    }
+    return reloadConfig();
+  }).catch(function (err) {
+    if (!silent) toast(err.message, 'err');
+  });
+}
+
+// ---------------- 路由 & 外壳 ----------------
+var VIEWS = ['overview', 'libraries', 'files', 'settings'];
+function applyRoute() {
+  var h = (location.hash || '').replace('#/', '');
+  if (h === 'rename') h = 'files';
+  if (VIEWS.indexOf(h) < 0) h = 'overview';
+  state.view = h;
+}
+window.addEventListener('hashchange', function () {
+  applyRoute();
+  if (state.view === 'files') {
+    if (!state.files.loaded && !state.files.loading) loadFiles(state.files.stack[state.files.stack.length - 1].fid);
+    if (state.files.renameOpen) loadRenameHistory();
+  }
+  if (state.view === 'overview') reloadConfig();
+  renderApp();
+});
+
+function renderApp() {
+  var c = state.config || {};
+  var acct = c.account || null;
+  var ok = c.cookie_set && acct && acct.ok;
+  var nick = ok ? acct.nickname : (c.cookie_set ? '夸克账号' : '未连接夸克');
+  var sub = ok ? '已连接' : (c.cookie_set ? '登录可能已失效' : '请先设置 Cookie');
+  var dotCls = ok ? 'ok' : (c.cookie_set ? 'bad' : '');
+  var nav = [['overview', '概览', 'grid'], ['libraries', '媒体库', 'film'], ['files', '网盘', 'folder'], ['settings', '设置', 'gear']];
+  $('app').innerHTML =
+    '<div class="shell"><aside class="sidebar">' +
+      '<div class="brand"><div class="brand-logo">Q</div><div class="brand-text"><div class="brand-name">QuarkStrm</div><div class="brand-sub">夸克媒体库</div></div></div>' +
+      '<nav class="nav">' + nav.map(function (it) {
+        return '<a href="#/' + it[0] + '" class="' + (state.view === it[0] ? 'active' : '') + '" data-action="nav" data-id="' + it[0] + '" title="' + it[1] + '">' + icon(it[2]) + '<span>' + it[1] + '</span></a>';
+      }).join('') + '</nav>' +
+      '<div class="side-foot">' +
+        '<div class="acct"><span class="acct-dot ' + dotCls + '"></span><div class="acct-text grow"><div class="acct-name">' + esc(nick) + '</div><div class="acct-sub">' + sub + '</div></div></div>' +
+      '</div>' +
+    '</aside><main class="main"><div class="main-inner">' + viewHtml() + '</div></main></div>';
+}
+function viewHtml() {
+  if (state.view === 'libraries') return pageLibraries();
+  if (state.view === 'files') return pageFiles();
+  if (state.view === 'settings') return pageSettings();
+  return pageOverview();
+}
+
+// ---------------- 概览 ----------------
+function pageOverview() {
+  var c = state.config || {};
+  var acct = c.account || null;
+  var ok = c.cookie_set && acct && acct.ok;
+  var modeText = c.play_mode === 'redirect' ? '302 直连' : '服务端代理';
+  var h = [];
+  h.push('<div class="page-head"><div><h1>概览</h1><p class="sub">夸克网盘 → STRM → Jellyfin，一条龙。</p></div>' +
+    '<div class="head-actions"><button class="btn ghost" data-action="refresh-overview">' + icon('refresh') + '刷新</button></div></div>');
+  h.push('<div class="grid-4">');
+  h.push('<div class="stat"><div class="label">' + icon('film') + '媒体库</div><div class="value">' + (c.libraries ? c.libraries.length : 0) + '</div><div class="foot">个夸克文件夹已映射</div></div>');
+  h.push('<div class="stat"><div class="label">' + icon('video') + 'STRM 文件</div><div class="value">' + (c.strm_count || 0) + '</div><div class="foot">Jellyfin 可扫描到的影片</div></div>');
+  h.push('<div class="stat"><div class="label">' + icon('shield') + '播放方式</div><div class="value sm">' + modeText + '</div><div class="foot">' + (c.play_mode === 'redirect' ? '由播放器直连夸克 CDN' : '经本机中转，无需 VIP') + '</div></div>');
+  h.push('<div class="stat"><div class="label">' + icon('key') + '夸克账号</div><div class="value sm">' + (ok ? esc(acct.nickname) : (c.cookie_set ? '登录可能已失效' : '未连接')) + '</div><div class="foot">' + (ok && acct.checked_at ? '检查于 ' + fmtTime(acct.checked_at) : '在「设置」中登录夸克') + '</div></div>');
+  h.push('</div>');
+
+  // 接入引导
+  var step1 = !!c.cookie_set;
+  var step2 = !!(c.libraries && c.libraries.length > 0);
+  var step3 = (c.strm_count || 0) > 0;
+  if (!(step1 && step2 && step3)) {
+    h.push('<div class="card mt16"><div class="card-title"><h2>三步开始使用</h2><span class="hint">跟着做就行</span></div>');
+    h.push(stepItem('1', '登录夸克网盘', '在「设置」粘贴浏览器 Cookie，或试试扫码登录。', step1, step1 ? '已完成' : '<button class="btn primary sm" data-action="nav" data-id="settings">去设置</button>'));
+    h.push(stepItem('2', '添加媒体库', '在「网盘」里进入你的影视文件夹，点「设为媒体库」。', step2, step2 ? '已完成' : '<button class="btn ghost sm" data-action="nav" data-id="files">去网盘</button>'));
+    h.push(stepItem('3', '生成 STRM 并接入 Jellyfin', '回到「媒体库」点扫描，生成 .strm 文件。', step3, step3 ? '已完成' : '<button class="btn ghost sm" data-action="nav" data-id="libraries">去媒体库</button>'));
+    h.push('</div>');
+  }
+
+  // Jellyfin 提示
+  h.push('<div class="card mt16"><div class="card-title"><h2>接入 Jellyfin</h2><span class="hint">一次性配置</span></div>' +
+    '<div class="kv"><span class="k">STRM 目录</span><code class="grow">' + esc(c.strm_dir || '') + '</code></div>' +
+    '<p class="hint mt8">在 Jellyfin 后台「媒体库 → 添加媒体库」：内容类型选「电影」或「剧集」，文件夹选上面 STRM 目录中对应的子文件夹（如 <code>strm/电视剧</code>），保存后让 Jellyfin 扫描即可。Jellyfin 服务器需要能访问到基础地址 <code>' + esc(c.public_base_url || '（首次扫描时自动确定）') + '</code>。</p>' +
+    '<div class="row mt12"><button class="btn ghost sm" data-action="copy-strm-dir">' + icon('link') + '复制 STRM 目录</button>' +
+    (c.public_base_url ? '<span class="pill">' + esc(c.public_base_url) + '</span>' : '') + '</div></div>');
+
+  // 最近播放
+  var plays = c.recent_plays || [];
+  h.push('<div class="card mt16"><div class="card-title"><h2>最近播放</h2><span class="hint">Jellyfin 通过本服务请求的记录</span></div>');
+  if (!plays.length) {
+    h.push('<div class="empty"><div class="big">还没有播放记录</div>在 Jellyfin 里点开一部片子，这里就能看到。</div>');
+  } else {
+    h.push('<div class="table-wrap"><table class="table"><thead><tr><th>时间</th><th>文件</th><th>方式</th><th>状态</th><th>客户端</th></tr></thead><tbody>');
+    plays.slice(0, 8).forEach(function (p) {
+      h.push('<tr><td class="nowrap muted small">' + fmtTime(p.at) + '</td><td><div class="t-name">' + icon('video') + '<span class="txt">' + esc(p.name) + '</span></div></td><td><span class="badge info">' + esc(p.mode) + '</span></td><td class="nowrap">' + (p.status >= 200 && p.status < 400 ? '<span class="badge ok">' + p.status + '</span>' : '<span class="badge danger">' + p.status + '</span>') + '</td><td class="muted small"><span class="pill">' + esc(String(p.ua || '').slice(0, 46)) + '</span></td></tr>');
+    });
+    h.push('</tbody></table></div>');
+  }
+  h.push('</div>');
+
+  // 最近重命名
+  var renames = c.recent_renames || [];
+  h.push('<div class="card mt16"><div class="card-title"><h2>最近重命名</h2><span class="hint">在「网盘」进入剧集文件夹后使用「智能重命名」</span></div>');
+  if (!renames.length) {
+    h.push('<div class="empty"><div class="big">还没有重命名记录</div>在「网盘」里进入剧集文件夹，点击右上角「智能重命名」试试。</div>');
+  } else {
+    h.push('<ul class="list-clean">');
+    renames.slice(0, 5).forEach(function (r) {
+      h.push('<li><div class="grow"><div><strong>' + esc(r.series || '—') + '</strong> <span class="muted small">' + esc(r.folder_path || '') + '</span></div><div class="muted small">' + fmtTime(r.at) + '</div></div><div class="row"><span class="badge ok">成功 ' + r.ok + '</span>' + (r.failed ? '<span class="badge danger">失败 ' + r.failed + '</span>' : '') + (r.undone ? '<span class="badge muted">已撤销</span>' : '') + '</div></li>');
+    });
+    h.push('</ul>');
+  }
+  h.push('</div>');
+  return h.join('');
+}
+function stepItem(no, title, desc, done, right) {
+  return '<div class="row between" style="padding:11px 2px;border-bottom:1px solid var(--line)">' +
+    '<div class="row" style="align-items:flex-start;gap:12px"><div style="width:26px;height:26px;border-radius:50%;background:' + (done ? 'var(--ok-soft)' : 'var(--brand-soft)') + ';color:' + (done ? 'var(--ok)' : 'var(--brand)') + ';display:flex;align-items:center;justify-content:center;font-weight:700;font-size:12.5px;flex-shrink:0">' + (done ? '✓' : no) + '</div>' +
+    '<div><div style="font-weight:650">' + title + ' ' + (done ? '<span class="badge ok">已完成</span>' : '') + '</div><div class="hint">' + desc + '</div></div></div>' +
+    '<div>' + (done ? '' : right) + '</div></div>';
+}
+
+// ---------------- 媒体库 ----------------
+function pageLibraries() {
+  var c = state.config || {};
+  var libs = c.libraries || [];
+  var h = [];
+  h.push('<div class="page-head"><div><h1>媒体库</h1><p class="sub">每个媒体库对应夸克里的一个文件夹，扫描后把视频生成 .strm 到本地目录。</p></div>' +
+    '<div class="head-actions">' +
+      '<button class="btn ghost" data-action="scan-all"' + (c.syncing ? ' disabled' : '') + '>' + (c.syncing ? '<span class="spin"></span>扫描中…' : icon('refresh') + '扫描全部') + '</button>' +
+      '<button class="btn primary" data-action="open-picker">' + icon('plus') + '添加媒体库</button>' +
+    '</div></div>');
+  if (!libs.length) {
+    h.push('<div class="card"><div class="empty"><div class="big">还没有媒体库</div><p>点击右上角「添加媒体库」，选择夸克网盘里的影视文件夹。</p><p class="mt12"><button class="btn primary" data-action="open-picker">' + icon('plus') + '添加媒体库</button></p></div></div>');
+    return h.join('');
+  }
+  h.push('<div class="card"><div class="card-title"><h2>本地目录</h2><span class="hint">把 Jellyfin 的媒体库指向这里</span></div><div class="row"><code class="grow">' + esc(c.strm_dir || '') + '</code><button class="btn ghost sm" data-action="copy-strm-dir">' + icon('link') + '复制</button></div></div>');
+  libs.forEach(function (lib) {
+    var s = lib.last_scan || null;
+    h.push('<div class="card mt16"><div class="lib"><div class="lib-main">');
+    h.push('<div class="lib-name">' + esc(lib.name) + (lib.enabled ? '' : ' <span class="badge muted">已停用</span>') + '</div>');
+    h.push('<div class="lib-meta"><span class="pill">' + icon('folder') + '夸克 ' + esc(lib.remote_path || ('fid:' + lib.remote_fid)) + '</span><span class="pill">本地 ' + esc(lib.local_subdir) + '</span><span class="pill">' + (lib.file_count || 0) + ' 个视频已生成</span></div>');
+    if (s) {
+      h.push('<div class="lib-scan"><span>上次扫描 ' + fmtTime(s.at) + '</span>');
+      if (s.error) h.push('<span class="badge danger">失败：' + esc(s.error) + '</span>');
+      else {
+        h.push('<span class="badge ok">新增 ' + s.added + '</span><span class="badge info">更新 ' + s.updated + '</span><span class="badge muted">未变 ' + s.unchanged + '</span>' + (s.removed ? '<span class="badge warn">清理 ' + s.removed + '</span>' : ''));
+        if (s.warning) h.push('<span class="badge warn">' + esc(s.warning) + '</span>');
+      }
+      h.push('</div>');
+    } else {
+      h.push('<div class="lib-scan">尚未扫描过</div>');
+    }
+    h.push('</div><div class="lib-actions">');
+    var breaker = s && s.warning && s.warning.indexOf('批量删除保护') >= 0;
+    h.push('<button class="btn primary sm" data-action="scan-lib" data-id="' + esc(lib.id) + '"' + (c.syncing ? ' disabled' : '') + '>' + icon('refresh') + '扫描</button>');
+    if (breaker) h.push('<button class="btn danger sm" data-action="scan-lib-force" data-id="' + esc(lib.id) + '"' + (c.syncing ? ' disabled' : '') + ' title="确认网盘里确实少了这些文件后，清理多余的 .strm">' + icon('trash') + '强制清理</button>');
+    h.push('<button class="btn ghost sm" data-action="open-lib-folder" data-id="' + esc(lib.id) + '" title="跳转到网盘并打开这个夸克文件夹">' + icon('folder') + '进入文件夹</button>');
+    h.push('<button class="btn ghost sm" data-action="edit-lib" data-id="' + esc(lib.id) + '">' + icon('edit') + '编辑</button>');
+    h.push('<button class="btn ghost sm" data-action="delete-lib" data-id="' + esc(lib.id) + '">' + icon('trash') + '移除</button>');
+    h.push('</div></div></div>');
+  });
+  return h.join('');
+}
+
+function scanOne(id, btn, force) {
+  if (btn) { btn.disabled = true; btn.innerHTML = '<span class="spin"></span>' + (force ? '清理中…' : '扫描中…'); }
+  state.config.syncing = true;
+  api('POST', '/api/libraries/' + encodeURIComponent(id) + '/scan', { force: !!force }).then(function (res) {
+    var s = res.summary || {};
+    if (s.error) toast('扫描失败：' + s.error, 'err');
+    else toast('「' + res.name + '」扫描完成：新增 ' + (s.added || 0) + '，更新 ' + (s.updated || 0) + '，清理 ' + (s.removed || 0) + (s.warning ? '（有提醒）' : ''), s.warning ? 'warn' : 'ok');
+    if (s.warning && !s.error) toast(s.warning, 'warn');
+  }).catch(function (err) {
+    toast(err.message, 'err');
+  }).then(function () {
+    return reloadConfig();
+  });
+}
+function scanAll() {
+  state.config.syncing = true;
+  renderApp();
+  api('POST', '/api/scan', { force: false }).then(function (res) {
+    var rs = res.results || [];
+    if (!rs.length) { toast('没有启用的媒体库', 'warn'); return; }
+    var added = 0, removed = 0, errs = 0;
+    rs.forEach(function (r) { var s = r.summary || {}; added += s.added || 0; removed += s.removed || 0; if (s.error) errs++; });
+    toast('全部扫描完成：共新增 ' + added + '，清理 ' + removed + (errs ? '，' + errs + ' 个媒体库失败' : ''), errs ? 'warn' : 'ok');
+  }).catch(function (err) {
+    toast(err.message, 'err');
+  }).then(function () {
+    return reloadConfig();
+  });
+}
+
+// ---------------- 弹窗 ----------------
+function closeModal() {
+  if (state.qr) { clearTimeout(qrTimer); state.qr = null; }
+  state.confirm = null;
+  state.editLib = null;
+  state.picker.open = false;
+  $('modal-root').innerHTML = '';
+}
+function openConfirm(opts) {
+  state.confirm = opts;
+  $('modal-root').innerHTML =
+    '<div class="modal-mask" data-action="modal-mask"><div class="modal" style="max-width:440px">' +
+      '<div class="modal-head"><h3>' + esc(opts.title) + '</h3><button class="x-btn" data-action="modal-close">' + icon('x') + '</button></div>' +
+      '<div class="modal-body"><p class="muted">' + esc(opts.message) + '</p></div>' +
+      '<div class="modal-foot"><button class="btn ghost" data-action="modal-close">取消</button><button class="btn ' + (opts.danger ? 'danger' : 'primary') + '" data-action="confirm-ok">' + esc(opts.okText || '确定') + '</button></div>' +
+    '</div></div>';
+}
+
+function openEditLib(id) {
+  var lib = null;
+  (state.config.libraries || []).forEach(function (l) { if (l.id === id) lib = l; });
+  if (!lib) return;
+  var h = '<div class="modal-mask" data-action="modal-mask"><div class="modal" style="max-width:460px">' +
+    '<div class="modal-head"><h3>编辑媒体库</h3><button class="x-btn" data-action="modal-close">' + icon('x') + '</button></div>' +
+    '<div class="modal-body">' +
+      '<div class="field"><label>显示名称</label><input class="input" id="el-name" value="' + esc(lib.name) + '"></div>' +
+      '<div class="field mt12"><label>本地子目录名</label><input class="input" id="el-sub" value="' + esc(lib.local_subdir) + '"><div class="hint">STRM 会生成到 本地目录/子目录名 下。修改后重新扫描，旧的 .strm 会被安全清理。</div></div>' +
+      '<label class="row mt12" style="cursor:pointer"><input type="checkbox" id="el-enabled"' + (lib.enabled ? ' checked' : '') + '><span>启用自动扫描</span></label>' +
+    '</div>' +
+    '<div class="modal-foot"><button class="btn ghost" data-action="modal-close">取消</button><button class="btn primary" data-action="edit-lib-save" data-id="' + esc(id) + '">保存</button></div>' +
+  '</div></div>';
+  $('modal-root').innerHTML = h;
+}
+
+// ---------------- 文件夹选择器 ----------------
+function openPicker() {
+  state.picker = { open: true, loading: true, error: '', entries: [], trail: [{ fid: '0', name: '夸克网盘' }] };
+  renderPicker();
+  pickerLoad('0');
+}
+function pickerLoad(fid) {
+  state.picker.loading = true;
+  state.picker.error = '';
+  renderPicker();
+  api('GET', '/api/files?fid=' + encodeURIComponent(fid)).then(function (res) {
+    state.picker.entries = (res.entries || []).filter(function (e) { return e.dir; });
+    state.picker.loading = false;
+    renderPicker();
+  }).catch(function (err) {
+    state.picker.loading = false;
+    state.picker.error = err.message;
+    renderPicker();
+  });
+}
+function renderPicker() {
+  var p = state.picker;
+  if (!p.open) { $('modal-root').innerHTML = ''; return; }
+  var cur = p.trail[p.trail.length - 1];
+  var curPath = '/' + p.trail.slice(1).map(function (t) { return t.name; }).join('/');
+  var h = '<div class="modal-mask" data-action="modal-mask"><div class="modal">' +
+    '<div class="modal-head"><h3>选择夸克文件夹</h3><button class="x-btn" data-action="modal-close">' + icon('x') + '</button></div>' +
+    '<div class="modal-body">' +
+      '<div class="crumb" style="margin-bottom:10px">' + p.trail.map(function (t, i) {
+        return (i ? '<span class="sep">/</span>' : '') + '<button class="' + (i === p.trail.length - 1 ? 'cur' : '') + '" data-action="picker-crumb" data-idx="' + i + '">' + esc(t.name) + '</button>';
+      }).join('') + '</div>';
+  if (p.loading) h += '<div class="loading-line"><span class="spin"></span>正在读取目录…</div>';
+  else if (p.error) h += '<div class="err-box">' + esc(p.error) + '</div>';
+  else if (!p.entries.length) h += '<div class="empty">这里没有子文件夹，可以直接选择当前文件夹。</div>';
+  else {
+    h += '<div class="table-wrap"><table class="table"><tbody>';
+    p.entries.forEach(function (e) {
+      h += '<tr style="cursor:pointer" data-action="picker-enter" data-fid="' + esc(e.fid) + '" data-name="' + esc(e.name) + '"><td><div class="t-name dir">' + icon('folder') + '<span class="txt">' + esc(e.name) + '</span></div></td><td style="text-align:right;width:40px">' + icon('chevron') + '</td></tr>';
+    });
+    h += '</tbody></table></div>';
+  }
+  h += '</div><div class="modal-foot"><div class="grow hint" style="align-self:center;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">已选：' + esc(curPath || '/') + '</div><button class="btn ghost" data-action="modal-close">取消</button><button class="btn primary" data-action="picker-choose"' + (p.loading ? ' disabled' : '') + '>选择此文件夹</button></div>' +
+    '</div></div>';
+  $('modal-root').innerHTML = h;
+}
+function pickerChoose() {
+  var p = state.picker;
+  var cur = p.trail[p.trail.length - 1];
+  var path = '/' + p.trail.slice(1).map(function (t) { return t.name; }).join('/');
+  var trail = p.trail.slice(1).map(function (t) { return { fid: t.fid, name: t.name }; });
+  api('POST', '/api/libraries', { fid: cur.fid, path: path, trail: trail }).then(function (lib) {
+    closeModal();
+    state.picker.open = false;
+    toast('已添加媒体库「' + lib.name + '」，去媒体库页面点「扫描」即可生成 STRM', 'ok');
+    location.hash = '#/libraries';
+    reloadConfig();
+  }).catch(function (err) {
+    toast(err.message, 'err');
+  });
+}
+
+// enterLibraryFolder 从媒体库跳到网盘并直接打开该库绑定的夸克文件夹。
+function enterLibraryFolder(id) {
+  var lib = null;
+  ((state.config && state.config.libraries) || []).forEach(function (l) { if (l.id === id) lib = l; });
+  if (!lib) { toast('媒体库不存在', 'err'); return; }
+  closeModal();
+  closeCtxMenu();
+  resetRenamePanelState();
+  var stack = [{ fid: '0', name: '夸克网盘' }];
+  if (lib.trail && lib.trail.length) {
+    lib.trail.forEach(function (t) { stack.push({ fid: t.fid, name: t.name }); });
+  }
+  var last = stack[stack.length - 1];
+  if (last.fid !== lib.remote_fid) {
+    var segs = String(lib.remote_path || '').split('/').filter(function (x) { return x !== ''; });
+    stack.push({ fid: lib.remote_fid, name: segs.length ? segs[segs.length - 1] : lib.name });
+  }
+  state.files.stack = stack;
+  state.files.entries = [];
+  state.files.selected = {};
+  state.files.loaded = true; // 避免 hashchange 时重复请求
+  state.files.renameOpen = false;
+  loadFiles(lib.remote_fid);
+  if (state.view !== 'files') location.hash = '#/files';
+  else renderApp();
+}
+
+// ---------------- 网盘 ----------------
+// sortedFilesEntries 返回按当前排序规则排好的副本：目录始终在前；名称按中文/数字自然序，日期与大小按数值。
+function sortedFilesEntries(f, fid) {
+  var arr = (f.entries || []).slice();
+  var st = (f.sorts && f.sorts[fid]) || { key: 'name', dir: 'asc' };
+  arr.sort(function (a, b) {
+    if (a.dir !== b.dir) return a.dir ? -1 : 1;
+    var r = 0;
+    if (st.key === 'updated_at') r = (a.updated_at || 0) - (b.updated_at || 0);
+    else if (st.key === 'size') r = (a.size || 0) - (b.size || 0);
+    else r = String(a.name).localeCompare(String(b.name), 'zh-CN', { numeric: true, sensitivity: 'base' });
+    if (r === 0) r = String(a.name).localeCompare(String(b.name), 'zh-CN', { numeric: true });
+    return st.dir === 'desc' ? -r : r;
+  });
+  return arr;
+}
+function sortTh(label, key, fid) {
+  var st = (state.files && state.files.sorts && state.files.sorts[fid]) || { key: 'name', dir: 'asc' };
+  var active = st.key === key;
+  var mark = active ? (st.dir === 'asc' ? '▲' : '▼') : '↕';
+  return '<th class="sortable' + (active ? ' active' : '') + '" data-action="files-sort" data-key="' + key + '" data-fid="' + esc(fid) + '" title="点击切换升序 / 降序（仅对当前目录生效）">' + label + '<span class="sort-mark">' + mark + '</span></th>';
+}
+function pageFiles() {
+  var f = state.files;
+  var cur = f.stack[f.stack.length - 1];
+  var curFid = cur.fid;
+  var sel = f.selected || {};
+  var selCount = Object.keys(sel).length;
+  var list = sortedFilesEntries(f, curFid);
+  var renameOpen = !!(f.renameOpen && state.rename.fid);
+  // 只有当前目录里直接放着视频文件时才显示「智能重命名」（仅包含子文件夹的目录不显示）
+  var hasDirectVideo = (f.entries || []).some(function (e) { return !e.dir && e.is_video; });
+  var allChecked = list.length > 0 && list.every(function (e) { return sel[e.fid] !== undefined; });
+  var h = [];
+  h.push('<div class="page-head"><div><h1>夸克网盘</h1><p class="sub">进入放有剧集视频的文件夹后，右上角会出现「智能重命名」；勾选后可批量删除，右键有更多操作。</p></div>' +
+    '<div class="head-actions"><button class="btn ghost" data-action="files-refresh">' + icon('refresh') + '刷新</button></div></div>');
+  h.push('<div class="card">');
+  h.push('<div class="row between" style="margin-bottom:10px"><div class="crumb">' + f.stack.map(function (t, i) {
+    return (i ? '<span class="sep">/</span>' : '') + '<button class="' + (i === f.stack.length - 1 ? 'cur' : '') + '" data-action="files-crumb" data-idx="' + i + '">' + esc(t.name) + '</button>';
+  }).join('') + '</div><div class="row">' +
+    (!renameOpen && hasDirectVideo ? '<button class="btn primary sm" data-action="rename-open">' + icon('wand') + '智能重命名</button>' : '') +
+    (!renameOpen && selCount ? '<span class="hint">已选 ' + selCount + ' 项</span><button class="btn danger sm" data-action="files-delete-selected">' + icon('trash') + '删除所选（' + selCount + '）</button>' : '') +
+    '</div></div>');
+  if (renameOpen) {
+    h.push('</div>');
+    h.push(renamePanelHtml());
+    return h.join('');
+  }
+  if (f.loading && !f.entries.length) {
+    h.push('<div class="loading-line"><span class="spin"></span>正在读取夸克目录…</div>');
+  } else if (f.error) {
+    h.push('<div class="err-box">' + esc(f.error) + '</div>' + (String(f.error).indexOf('Cookie') >= 0 || String(f.error).indexOf('登录') >= 0 ? '<div class="mt12"><button class="btn primary sm" data-action="nav" data-id="settings">去设置 Cookie</button></div>' : ''));
+  } else if (!f.entries.length) {
+    h.push('<div class="empty"><div class="big">空文件夹</div>这里什么也没有。</div>');
+  } else {
+    h.push('<div class="table-wrap"><table class="table"><thead><tr><th style="width:34px"><input type="checkbox" id="files-check-all"' + (allChecked ? ' checked' : '') + ' title="全选"></th>' + sortTh('名称', 'name', curFid) + sortTh('大小', 'size', curFid) + sortTh('修改时间', 'updated_at', curFid) + '<th style="text-align:right">操作</th></tr></thead><tbody>');
+    list.forEach(function (e) {
+      var ic = e.dir ? 'folder' : (e.is_video ? 'video' : 'file');
+      var nameHtml = e.dir ? '<span class="txt" data-action="files-dir" data-fid="' + esc(e.fid) + '" data-name="' + esc(e.name) + '">' + esc(e.name) + '</span>' : '<span class="txt">' + esc(e.name) + '</span>';
+      var rowAttrs = ' data-fid="' + esc(e.fid) + '" data-name="' + esc(e.name) + '" data-dir="' + (e.dir ? '1' : '0') + '" data-video="' + (e.is_video ? '1' : '0') + '"';
+      h.push('<tr data-row="1"' + rowAttrs + '><td><input type="checkbox" class="file-check" data-fid="' + esc(e.fid) + '" data-name="' + esc(e.name) + '" data-dir="' + (e.dir ? '1' : '0') + '"' + (sel[e.fid] !== undefined ? ' checked' : '') + '></td><td><div class="t-name ' + (e.dir ? 'dir' : '') + '">' + icon(ic) + nameHtml + '</div></td><td class="nowrap muted small">' + (e.dir ? '—' : fmtSize(e.size)) + '</td><td class="nowrap muted small">' + fmtTime(e.updated_at) + '</td><td><div class="t-actions">');
+      if (e.dir) {
+        h.push('<button class="btn ghost sm" data-action="lib-from-dir"' + rowAttrs + '>' + icon('film') + '设为媒体库</button>');
+      } else if (e.is_video) {
+        h.push('<button class="btn ghost sm" data-action="copy-stream"' + rowAttrs + '>' + icon('link') + '复制播放链接</button>');
+      }
+      h.push('<button class="btn ghost sm" data-action="file-rename-ask"' + rowAttrs + '>' + icon('edit') + '重命名</button>');
+      h.push('<button class="btn ghost sm" data-action="delete-ask"' + rowAttrs + '>' + icon('trash') + '删除</button>');
+      h.push('</div></td></tr>');
+    });
+    h.push('</tbody></table></div>');
+    h.push('<div class="hint mt12">提示：在任意一行上点右键，可以快速打开 / 重命名 / 删除；勾选多项后右上角会出现「删除所选」。</div>');
+  }
+  h.push('</div>');
+  return h.join('');
+}
+function loadFiles(fid) {
+  var f = state.files;
+  f.loading = true;
+  f.error = '';
+  f.selected = {};
+  if (!f.entries.length) renderApp();
+  api('GET', '/api/files?fid=' + encodeURIComponent(fid)).then(function (res) {
+    f.loaded = true;
+    f.loading = false;
+    f.entries = res.entries || [];
+    f.selected = {};
+    renderApp();
+  }).catch(function (err) {
+    f.loading = false;
+    f.error = err.message;
+    f.entries = [];
+    f.selected = {};
+    renderApp();
+  });
+}
+
+// 重命名弹窗（文件夹 / 文件通用）
+function openRenamePrompt(fid, oldName, isDir, isVideo) {
+  $('modal-root').innerHTML =
+    '<div class="modal-mask" data-action="modal-mask"><div class="modal" style="max-width:480px">' +
+      '<div class="modal-head"><h3>重命名' + (isDir ? '文件夹' : '文件') + '</h3><button class="x-btn" data-action="modal-close">' + icon('x') + '</button></div>' +
+      '<div class="modal-body">' +
+        '<div class="field"><label>当前名称</label><div class="muted" style="word-break:break-all">' + esc(oldName) + '</div></div>' +
+        '<div class="field mt12"><label>新名称</label><input class="input" id="fr-name" value="' + esc(oldName) + '" autocomplete="off"></div>' +
+        (isVideo ? '<div class="hint mt8">视频文件请保留扩展名（如 .mp4 / .mkv），否则媒体库和 Jellyfin 无法识别。</div>' : '') +
+        '<div class="hint mt8">改名会直接作用于夸克网盘。媒体库里的内容改名后，下次扫描会按新名称更新 STRM，播放不受影响。</div>' +
+      '</div>' +
+      '<div class="modal-foot"><button class="btn ghost" data-action="modal-close">取消</button><button class="btn primary" data-action="file-rename-save" data-fid="' + esc(fid) + '" data-old="' + esc(oldName) + '" data-dir="' + (isDir ? '1' : '0') + '" data-video="' + (isVideo ? '1' : '0') + '">保存</button></div>' +
+    '</div></div>';
+  setTimeout(function () {
+    var el = $('fr-name');
+    if (!el) return;
+    el.focus();
+    var dot = oldName.lastIndexOf('.');
+    if (!isDir && dot > 0) el.setSelectionRange(0, dot); else el.select();
+  }, 40);
+}
+
+// 右键菜单
+function renderCtxMenu() {
+  var c = state.ctxMenu;
+  var root = $('ctx-root');
+  if (!root) return;
+  if (!c) { root.innerHTML = ''; return; }
+  var items = [];
+  if (c.dir === '1') {
+    items.push(['ctx-open', '打开', 'folder']);
+    items.push(['lib-from-dir', '设为媒体库', 'film']);
+  } else if (c.video === '1') {
+    items.push(['copy-stream', '复制播放链接', 'link']);
+  }
+  items.push(['file-rename-ask', '重命名', 'edit']);
+  items.push(['delete-ask', '删除', 'trash', true]);
+  var attrs = ' data-fid="' + esc(c.fid) + '" data-name="' + esc(c.name) + '" data-dir="' + c.dir + '" data-video="' + c.video + '"';
+  root.innerHTML = '<div class="ctx-menu">' + items.map(function (it) {
+    return '<button class="ctx-item' + (it[3] ? ' danger' : '') + '" data-action="' + it[0] + '"' + attrs + '>' + icon(it[2]) + '<span>' + it[1] + '</span></button>';
+  }).join('') + '</div>';
+  var menu = root.firstChild;
+  var rect = menu.getBoundingClientRect();
+  var x = c.x, y = c.y;
+  if (x + rect.width > window.innerWidth - 8) x = window.innerWidth - rect.width - 8;
+  if (y + rect.height > window.innerHeight - 8) y = window.innerHeight - rect.height - 8;
+  menu.style.left = Math.max(8, x) + 'px';
+  menu.style.top = Math.max(8, y) + 'px';
+}
+function closeCtxMenu() {
+  if (state.ctxMenu) {
+    state.ctxMenu = null;
+    var root = $('ctx-root');
+    if (root) root.innerHTML = '';
+  }
+}
+
+// 删除确认
+function openDeleteConfirm(items) {
+  if (!items.length) return;
+  var n = items.length;
+  var names = items.slice(0, 5).map(function (x) { return (x.dir ? '[文件夹] ' : '') + x.name; }).join('、') + (n > 5 ? ' 等' : '');
+  openConfirm({
+    title: '删除确认',
+    message: '确定删除以下 ' + n + ' 项吗？' + names + '。删除后进入夸克回收站（可在夸克 App 中恢复）；媒体库里的内容被删后，后台会自动重新扫描并清理对应的 .strm。',
+    okText: '删除 ' + n + ' 项',
+    danger: true,
+    onOk: function () { doFilesDelete(items.map(function (x) { return x.fid; })); }
+  });
+}
+function doFilesDelete(fids) {
+  toast('正在删除…');
+  api('POST', '/api/files/delete', { fids: fids }).then(function (res) {
+    state.files.selected = {};
+    toast('已删除 ' + (res.count || fids.length) + ' 项，已移入夸克回收站', 'ok');
+    loadFiles(state.files.stack[state.files.stack.length - 1].fid);
+    reloadConfig(false);
+  }).catch(function (err) {
+    toast('删除失败：' + err.message, 'err');
+  });
+}
+function filesPathOf(stack) {
+  return '/' + stack.slice(1).map(function (t) { return t.name; }).join('/');
+}
+function openRenamePanel(fid, name, path) {
+  clearTimeout(rnPreviewTimer);
+  state.rename = defaultRename();
+  state.rename.fid = fid;
+  state.rename.folder_name = name;
+  state.rename.folder_path = path;
+  state.files.renameOpen = true;
+  loadRenameHistory();
+  loadRenamePreview(false);
+}
+function closeRenamePanel() {
+  clearTimeout(rnPreviewTimer);
+  state.files.renameOpen = false;
+  state.rename = defaultRename();
+  loadFiles(state.files.stack[state.files.stack.length - 1].fid);
+}
+function resetRenamePanelState() {
+  if (state.files.renameOpen) {
+    clearTimeout(rnPreviewTimer);
+    state.files.renameOpen = false;
+    state.rename = defaultRename();
+  }
+}
+
+// ---------------- 智能重命名（嵌在网盘目录内） ----------------
+function renamePanelHtml() {
+  var r = state.rename;
+  var h = [];
+  h.push('<div class="card">');
+  h.push('<div class="row between" style="margin-bottom:14px"><div class="row"><h2 style="font-size:16px">智能重命名</h2><span class="pill">' + icon('folder') + esc(r.folder_path || r.folder_name) + '</span></div><div class="row">' +
+    '<button class="btn ghost sm" data-action="rename-repreview"' + (r.loading ? ' disabled' : '') + '>' + icon('refresh') + '重新预览</button>' +
+    '<button class="btn ghost sm" data-action="rename-close">' + icon('x') + '返回文件列表</button></div></div>');
+  h.push('<div class="rename-bar">' +
+    '<div class="field grow"><label>剧名</label><input class="input" id="rn-series" value="' + esc(r.series) + '" placeholder="例如：庆余年"></div>' +
+    '<div class="field" style="width:120px;min-width:0"><label>季（留空自动）</label><input class="input" id="rn-season" type="number" min="1" max="99" value="' + esc(r.season) + '" placeholder="自动"></div>' +
+    '</div>');
+  h.push('<div class="hint mt8">剧名默认取自文件夹名（自动去掉 4K、1080p、第二季 等）；文件名里带 S02E05 时以文件为准。修改剧名/季后会自动重新生成预览（约 1 秒），也可以点「重新预览」立即刷新。</div>');
+  h.push('</div>');
+
+  if (r.loading) {
+    h.push('<div class="card mt16"><div class="loading-line"><span class="spin"></span>正在读取文件夹并分析集数…（子目录较多时需要一点时间）</div></div>');
+  } else if (r.error) {
+    h.push('<div class="card mt16"><div class="err-box">' + esc(r.error) + '</div><div class="mt12"><button class="btn ghost sm" data-action="rename-repreview">重试</button></div></div>');
+  } else if (r.plan) {
+    var plan = r.plan;
+    if (r.applied) h.push(renderApplied(r.applied));
+    h.push('<div class="card mt16"><div class="card-title"><h2>预览结果 · ' + (plan.items || []).length + ' 个视频</h2><div class="row">' +
+      '<span class="badge info">将重命名 ' + plan.renameable + '</span>' +
+      (plan.unchanged ? '<span class="badge ok">已规范 ' + plan.unchanged + '</span>' : '') +
+      (plan.skipped ? '<span class="badge muted">跳过 ' + plan.skipped + '</span>' : '') +
+      (plan.conflicts ? '<span class="badge danger">冲突 ' + plan.conflicts + '</span>' : '') +
+      '</div></div>');
+    if (r.warning) h.push('<div class="warn-box" style="margin-bottom:12px">' + esc(r.warning) + '</div>');
+    if (!(plan.items || []).length) {
+      h.push('<div class="empty"><div class="big">这个文件夹里没有找到视频文件</div>请进入存放剧集的文件夹后再点「智能重命名」。</div>');
+    } else {
+      h.push('<div class="table-wrap"><table class="table"><thead><tr><th style="width:36px"></th><th>原文件名</th><th>新文件名（可修改）</th><th>状态</th></tr></thead><tbody>');
+      plan.items.forEach(function (it) {
+        var fid = esc(it.fid);
+        if (it.status === 'rename') {
+          var newVal = r.edits[it.fid] !== undefined ? r.edits[it.fid] : it.new_name;
+          var checked = r.checked[it.fid] !== false;
+          h.push('<tr><td><input type="checkbox" data-role="rn-check" data-fid="' + fid + '"' + (checked ? ' checked' : '') + '></td>' +
+            '<td><div class="t-name">' + icon('video') + '<span class="txt" title="' + esc(it.old_name) + '">' + esc(it.old_name) + '</span></div></td>' +
+            '<td><input class="input sm new-name-input" data-role="rn-name" data-fid="' + fid + '" value="' + esc(newVal) + '"></td>' +
+            '<td><span class="badge info">将重命名</span></td></tr>');
+        } else if (it.status === 'same') {
+          h.push('<tr><td></td><td><div class="t-name">' + icon('video') + '<span class="txt" title="' + esc(it.old_name) + '">' + esc(it.old_name) + '</span></div></td><td class="muted">' + esc(it.new_name) + '</td><td><span class="badge ok">已是目标名</span></td></tr>');
+        } else if (it.status === 'conflict') {
+          h.push('<tr><td></td><td><div class="t-name">' + icon('video') + '<span class="txt" title="' + esc(it.old_name) + '">' + esc(it.old_name) + '</span></div></td><td class="muted">' + esc(it.new_name) + '</td><td><span class="badge danger">冲突</span> <span class="hint">' + esc(it.reason || '') + '</span></td></tr>');
+        } else {
+          h.push('<tr><td></td><td><div class="t-name">' + icon('file') + '<span class="txt" title="' + esc(it.old_name) + '">' + esc(it.old_name) + '</span></div></td><td class="muted">—</td><td><span class="badge muted">跳过</span> <span class="hint">' + esc(it.reason || '') + '</span></td></tr>');
+        }
+      });
+      h.push('</tbody></table></div>');
+      h.push('<div class="action-bar"><div class="hint">重命名会在夸克网盘直接生效；已生成的 STRM 对应的是文件 fid，不受改名影响。重名冲突和未识别的文件不会被改动。</div>' +
+        '<button class="btn primary" id="rn-apply-btn" data-action="rename-apply"' + (r.applying ? ' disabled' : '') + '>' + (r.applying ? '<span class="spin"></span>正在重命名…' : icon('wand') + '<span id="rn-apply-label">' + renameBtnLabel() + '</span>') + '</button></div>');
+    }
+    h.push('</div>');
+  }
+
+  // 规则说明
+  h.push('<details class="help mt16"><summary>它能识别哪些命名？</summary><ul>' +
+    '<li><b>集数</b>：S01E02、S1E2、S01E01E02（多集）、第12集、第十二集、EP05、E05、[07]、【07】、独立的 1~3 位数字（自动忽略 1080p、x264、5.1、2024 等）</li>' +
+    '<li><b>季</b>：文件名里的 S02 / 第2季 / Season 2 优先；其次是子文件夹名（如 Season 2、第二季）；最后用文件夹名或你填的季，默认 S01</li>' +
+    '<li><b>剧名</b>：取文件夹名，自动去掉括号内容、分辨率/编码/字幕组等标签、季标记</li>' +
+    '<li><b>输出</b>：<code>剧名.S01E01.mp4</code>（保留原扩展名）；已经是目标名的文件不动；同一目录多个文件抢同一个名字时全部标为冲突、不自动改</li>' +
+    '<li><b>安全</b>：仅处理视频文件；应用前可逐个修改新名字或取消勾选；每次应用都会记录历史，可一键撤销</li>' +
+    '</ul></details>');
+
+  // 历史
+  h.push('<div class="card mt16"><div class="card-title"><h2>重命名历史</h2><span class="hint">最近 20 次，可撤销</span></div>');
+  if (!r.history.length) {
+    h.push('<div class="empty">还没有重命名记录。</div>');
+  } else {
+    h.push('<div class="table-wrap"><table class="table"><thead><tr><th>时间</th><th>文件夹</th><th>结果</th><th style="text-align:right">操作</th></tr></thead><tbody>');
+    r.history.forEach(function (b) {
+      var okN = 0, failN = 0;
+      (b.items || []).forEach(function (it) { if (it.ok) okN++; else failN++; });
+      h.push('<tr><td class="nowrap muted small">' + fmtTime(b.at) + '</td>' +
+        '<td><div><strong>' + esc(b.series || '—') + '</strong></div><div class="muted small">' + esc(b.folder_path || '') + '</div></td>' +
+        '<td><div class="row">' + (okN ? '<span class="badge ok">成功 ' + okN + '</span>' : '') + (failN ? '<span class="badge danger">失败 ' + failN + '</span>' : '') +
+        (b.undone ? '<span class="badge muted">已撤销' + (b.undo_fail ? '（' + b.undo_fail + ' 个失败）' : '') + '</span>' : '') + '</div></td>' +
+        '<td><div class="t-actions">' + (b.undone ? '' : '<button class="btn ghost sm" data-action="rename-undo" data-id="' + esc(b.id) + '">' + icon('refresh') + '撤销</button>') + '</div></td></tr>');
+    });
+    h.push('</tbody></table></div>');
+  }
+  h.push('</div>');
+  return h.join('');
+}
+function renderApplied(ap) {
+  if (!ap) return '';
+  var h = '<div class="card mt16"><div class="card-title"><h2>本次执行结果</h2><div class="row">' + (ap.ok ? '<span class="badge ok">成功 ' + ap.ok + '</span>' : '') + (ap.failed ? '<span class="badge danger">失败 ' + ap.failed + '</span>' : '') + '</div></div>';
+  var fails = (ap.results || []).filter(function (x) { return !x.ok; });
+  if (!fails.length) {
+    h += '<div class="ok-box">全部成功。如果 Jellyfin 里文件名没变，重新扫描一下媒体库即可。</div>';
+  } else {
+    h += '<ul class="list-clean">';
+    fails.slice(0, 12).forEach(function (x) {
+      h += '<li><span class="grow">' + esc(x.old_name) + ' → ' + esc(x.new_name) + '</span><span class="badge danger">' + esc(x.message || '失败') + '</span></li>';
+    });
+    h += '</ul>';
+  }
+  return h + '</div>';
+}
+function renameCheckedItems() {
+  var r = state.rename;
+  if (!r.plan) return [];
+  var out = [];
+  (r.plan.items || []).forEach(function (it) {
+    if (it.status !== 'rename' || r.checked[it.fid] === false) return;
+    var name = r.edits[it.fid] !== undefined ? r.edits[it.fid] : it.new_name;
+    out.push({ fid: it.fid, dir_fid: it.dir_fid || '', old_name: it.old_name, new_name: name });
+  });
+  return out;
+}
+function renameBtnLabel() {
+  var n = renameCheckedItems().length;
+  return '应用重命名（' + n + '）';
+}
+function updateRenameButton() {
+  var btn = $('rn-apply-btn');
+  if (!btn) return;
+  var n = renameCheckedItems().length;
+  var lab = $('rn-apply-label');
+  if (lab) lab.textContent = '应用重命名（' + n + '）';
+  btn.disabled = state.rename.applying || n === 0;
+}
+var rnPreviewTimer = null;
+function scheduleRenamePreview() {
+  clearTimeout(rnPreviewTimer);
+  state.rename.applied = null;
+  rnPreviewTimer = setTimeout(function () {
+    if (state.rename.fid) loadRenamePreview(true, true);
+  }, 650);
+}
+// loadRenamePreview 生成预览。useForm=true 时使用输入框里的剧名/季；quiet=true 时不显示整页加载态（用于输入时实时刷新）。
+function loadRenamePreview(useForm, quiet) {
+  var r = state.rename;
+  if (!r.fid) return;
+  if (useForm) syncRenameForm();
+  r.seq = (r.seq || 0) + 1;
+  var seq = r.seq;
+  if (!quiet) {
+    r.loading = true;
+    r.error = '';
+    r.applying = false;
+    if (!useForm) {
+      r.checked = {};
+      r.edits = {};
+    }
+    renderApp();
+  }
+  var season = parseInt(r.season, 10);
+  api('POST', '/api/rename/preview', {
+    fid: r.fid,
+    folder_name: r.folder_name,
+    folder_path: r.folder_path,
+    series: useForm ? r.series : '',
+    season: useForm && !isNaN(season) ? season : 0
+  }).then(function (res) {
+    if (seq !== r.seq) return; // 丢弃过期的预览结果
+    r.loading = false;
+    r.error = '';
+    r.plan = res.plan;
+    r.warning = res.warning || '';
+    r.edits = {};
+    if (!useForm || !r.series) {
+      r.series = res.plan.series || r.folder_name;
+    }
+    renderApp();
+  }).catch(function (err) {
+    if (seq !== r.seq) return;
+    r.loading = false;
+    r.error = err.message;
+    renderApp();
+  });
+}
+function syncRenameForm() {
+  var el = $('rn-series');
+  if (el) state.rename.series = el.value;
+  var el2 = $('rn-season');
+  if (el2) state.rename.season = el2.value;
+}
+function confirmRenameApply() {
+  var r = state.rename;
+  syncRenameForm();
+  var items = renameCheckedItems();
+  if (!items.length) { toast('没有勾选需要重命名的文件', 'warn'); return; }
+  openConfirm({
+    title: '确认重命名',
+    message: '将对「' + (r.folder_path || r.folder_name) + '」中的 ' + items.length + ' 个文件在夸克网盘直接重命名。确定继续吗？',
+    okText: '确定重命名 ' + items.length + ' 个',
+    onOk: doRenameApply
+  });
+}
+function doRenameApply() {
+  closeModal();
+  var r = state.rename;
+  var items = renameCheckedItems();
+  r.applying = true;
+  r.applied = null;
+  renderApp();
+  api('POST', '/api/rename/apply', { folder_fid: r.fid, folder_path: r.folder_path, folder_name: r.folder_name, series: r.series, items: items }).then(function (res) {
+    r.applying = false;
+    r.applied = res;
+    toast('重命名完成：成功 ' + res.ok + '，失败 ' + res.failed, res.failed ? 'warn' : 'ok');
+    loadRenameHistory();
+    reloadConfig(false);
+    // 用当前结果静默刷新一次预览（applied 结果面板会保留）
+    loadRenamePreview(true, true);
+  }).catch(function (err) {
+    r.applying = false;
+    toast('应用失败：' + err.message, 'err');
+    renderApp();
+  });
+}
+function loadRenameHistory() {
+  return api('GET', '/api/rename/history').then(function (res) {
+    state.rename.history = res.batches || [];
+    if (state.view === 'files' && state.files.renameOpen && !state.rename.loading) renderApp();
+  }).catch(function () {});
+}
+
+// ---------------- 设置 ----------------
+function pageSettings() {
+  var c = state.config || {};
+  var acct = c.account || null;
+  var ok = c.cookie_set && acct && acct.ok;
+  var s = state.settings;
+  var h = [];
+  h.push('<div class="page-head"><div><h1>设置</h1><p class="sub">夸克账号、STRM 输出目录与播放设置。</p></div></div>');
+
+  // 夸克账号
+  h.push('<div class="card"><div class="card-title"><h2>夸克账号</h2>' +
+    (ok ? '<span class="badge ok">已连接 · ' + esc(acct.nickname) + '</span>' : (c.cookie_set ? '<span class="badge danger">登录可能已失效</span>' : '<span class="badge muted">未连接</span>')) +
+    '</div>');
+  h.push('<div class="row"><button class="btn ghost sm" data-action="check-account">' + icon('refresh') + '检查账号</button><button class="btn ghost sm" data-action="qr-open">' + icon('shield') + '扫码登录（实验性）</button></div>');
+  h.push('<div class="field mt16"><label>夸克 Cookie</label><textarea class="textarea" id="cookie-input" placeholder="粘贴以 __pus= 开头的完整 Cookie，例如：__pus=xxx; __puus=xxx; __kps=xxx; __uid=xxx; ...">' + esc(s.cookieDraft || '') + '</textarea>' +
+    '<div class="hint">Cookie 会先向夸克验证，有效后加密保存在本机数据目录，不会上传到任何第三方。程序会自动保存夸克轮换后的登录凭据（__puus）并定时保活，通常可长期有效；若改过夸克密码或主动退出登录导致失效，重新粘贴一次即可。</div></div>');
+  h.push('<div class="row mt12"><button class="btn primary" id="save-cookie-btn" data-action="save-cookie">' + icon('key') + '保存并验证</button></div>');
+  h.push('<details class="help mt16"><summary>怎么获取 Cookie？（电脑浏览器，1 分钟）</summary><ol>' +
+    '<li>用 Chrome / Edge 打开 <code>https://pan.quark.cn</code> 并登录（建议扫码登录网页版）</li>' +
+    '<li>按 <code>F12</code> 打开开发者工具，切到 <code>Network（网络）</code> 面板</li>' +
+    '<li>刷新页面，在请求列表里点任意一个发往 <code>quark.cn</code> 的请求</li>' +
+    '<li>在右侧 <code>Request Headers（请求标头）</code> 找到 <code>cookie:</code>，复制整行的值（不含 “cookie:” 本身）</li>' +
+    '<li>粘贴到上面的输入框，点「保存并验证」</li>' +
+    '</ol></details>');
+  h.push('</div>');
+
+  // 播放设置
+  h.push('<div class="card mt16"><div class="card-title"><h2>播放与同步</h2><span class="hint">写入 .strm 的规则</span></div>');
+  h.push('<div class="field"><label>基础地址（写入 .strm 的访问地址）</label><input class="input" id="set-base" value="' + esc(s.base) + '" placeholder="http://192.168.1.10:28090"><div class="hint">必须是 Jellyfin 服务器能访问到的 QuarkStrm 地址（本机 NAS 的局域网 IP + 端口）。留空时会在首次扫描时按你当前访问的地址自动填写。</div></div>');
+  h.push('<div class="field mt16"><label>STRM 输出目录</label><input class="input" id="set-strm" value="' + esc(s.strmDir) + '" placeholder="/vol1/1000/media/strm"><div class="hint">生成 .strm 文件的目录，需填写 QuarkStrm 进程（或容器）内可写的<b>绝对路径</b>。直接在 NAS 上运行二进制时填 NAS 路径即可；Docker 部署时，先在 compose 里把 NAS 目录挂载进容器（如 <code>/vol1/1000/media/strm:/media/strm</code>），这里填容器内路径（如 <code>/media/strm</code>），并让 Jellyfin 指向 NAS 上同一个目录。修改后请到「媒体库」重新扫描（旧目录里已生成的文件需手动清理）。</div></div>');
+  h.push('<div class="field mt16"><label>播放方式</label><div class="radio-cards">' +
+    '<label class="radio-card ' + (s.play_mode === 'proxy' ? 'on' : '') + '"><input type="radio" name="play_mode" value="proxy"' + (s.play_mode === 'proxy' ? ' checked' : '') + '><div><div class="t">服务端代理（推荐）</div><div class="d">QuarkStrm 从夸克取流再转发给 Jellyfin。不需要 VIP，兼容性最好；流量经过本机上下行；已内置分块新连接加速，无 VIP 实测可达 10MB/s 以上。</div></div></label>' +
+    '<label class="radio-card ' + (s.play_mode === 'redirect' ? 'on' : '') + '"><input type="radio" name="play_mode" value="redirect"' + (s.play_mode === 'redirect' ? ' checked' : '') + '><div><div class="t">302 直连</div><div class="d">服务端 302 重定向到夸克 CDN，由播放器直接取流，不占本机带宽。适合有夸克 SVIP、且播放器能跟随直链的客户端；若夸克 CDN 校验 Cookie/UA，可能 403，此时请用代理模式。</div></div></label>' +
+    '</div></div>');
+  h.push('<div class="field mt16" style="max-width:260px"><label>自动扫描间隔（分钟，0 为关闭）</label><input class="input" id="set-interval" type="number" min="0" max="1440" value="' + esc(s.interval) + '"><div class="hint">后台每隔这么久自动重新扫描已启用的媒体库：发现夸克里新增/删除的视频并更新本地 .strm（只读取网盘目录，不会修改或删除夸克里的文件）。填 0 关闭自动扫描，仍可随时手动点「扫描」。</div></div>');
+  h.push('<div class="row mt16"><button class="btn primary" id="save-settings-btn" data-action="save-settings">保存设置</button></div>');
+  h.push('</div>');
+
+  // 关于
+  h.push('<div class="card mt16"><div class="card-title"><h2>关于 QuarkStrm</h2><span class="badge info">v' + esc(c.version || '') + '</span></div>' +
+    '<div class="kv"><span class="k">数据目录</span><code class="grow">' + esc(c.data_dir || '') + '</code></div>' +
+    '<div class="kv"><span class="k">STRM 目录</span><code class="grow">' + esc(c.strm_dir || '') + '</code></div>' +
+    '<p class="hint mt12">夸克版 faststrm：夸克网盘 → STRM → Jellyfin，单二进制、零第三方依赖、小而美。播放与重命名依赖夸克网页端接口（非官方开放 API），可能随官方调整而变化；请遵守夸克服务条款，仅用于个人学习与自用。</p></div>');
+  return h.join('');
+}
+
+function saveCookie() {
+  var ta = $('cookie-input');
+  if (!ta) return;
+  var val = ta.value.trim();
+  if (!val) { toast('请先粘贴 Cookie', 'warn'); return; }
+  var btn = $('save-cookie-btn');
+  btn.disabled = true;
+  btn.innerHTML = '<span class="spin"></span> 验证中…';
+  api('POST', '/api/account/cookie', { cookie: val }).then(function (res) {
+    state.settings.cookieDraft = '';
+    toast('Cookie 已保存，夸克账号：' + (res.account && res.account.nickname ? res.account.nickname : '已连接'), 'ok');
+    return reloadConfig();
+  }).catch(function (err) {
+    toast(err.message, 'err');
+    btn.disabled = false;
+    btn.innerHTML = icon('key') + '保存并验证';
+  });
+}
+function saveSettings() {
+  var base = ($('set-base') || {}).value || '';
+  var interval = parseInt(($('set-interval') || {}).value, 10);
+  var strmDir = (($('set-strm') || {}).value || '').trim();
+  if (isNaN(interval) || interval < 0) interval = 0;
+  var oldDir = (state.config && state.config.strm_dir) || '';
+  var dirChanged = strmDir !== '' && strmDir !== oldDir;
+  var payload = { public_base_url: base, play_mode: state.settings.play_mode, scan_interval_min: interval };
+  if (strmDir !== '') payload.strm_dir = strmDir;
+  state.settings.base = base;
+  state.settings.strmDir = strmDir;
+  state.settings.interval = String(interval);
+  var btn = $('save-settings-btn');
+  if (btn) { btn.disabled = true; btn.innerHTML = '<span class="spin"></span> 保存中…'; }
+  api('PUT', '/api/config', payload).then(function (cfg) {
+    state.config = cfg;
+    syncSettingsFromConfig();
+    if (dirChanged) toast('设置已保存。STRM 输出目录已更换，请到「媒体库」点「扫描」在新目录重新生成', 'ok');
+    else toast('设置已保存', 'ok');
+    renderApp();
+  }).catch(function (err) {
+    toast(err.message, 'err');
+    renderApp();
+  });
+}
+
+// ---------------- 扫码登录弹窗 ----------------
+function makeQrSvg(text) {
+  for (var t = 1; t <= 40; t++) {
+    try {
+      var q = qrcode(t, 'M');
+      q.addData(text);
+      q.make();
+      return q.createSvgTag({ cellSize: 4, margin: 0 });
+    } catch (e) { /* 容量不够，换更大的版本 */ }
+  }
+  return '';
+}
+function openQrModal() {
+  state.qr = { open: true, loading: true, token: '', url: '', status: 'loading', message: '正在获取二维码…' };
+  renderQrModal();
+  api('POST', '/api/account/qr').then(function (res) {
+    if (!state.qr || !state.qr.open) return;
+    state.qr.loading = false;
+    state.qr.token = res.token;
+    state.qr.url = res.url;
+    state.qr.status = 'waiting';
+    state.qr.message = '请用手机夸克 App 扫码，并在手机上确认登录';
+    renderQrModal();
+    scheduleQrPoll();
+  }).catch(function (err) {
+    if (!state.qr) return;
+    state.qr.loading = false;
+    state.qr.status = 'error';
+    state.qr.message = err.message;
+    renderQrModal();
+  });
+}
+function scheduleQrPoll() {
+  clearTimeout(qrTimer);
+  qrTimer = setTimeout(pollQr, 2000);
+}
+function pollQr() {
+  var q = state.qr;
+  if (!q || !q.open || q.status !== 'waiting') return;
+  api('GET', '/api/account/qr/poll?token=' + encodeURIComponent(q.token)).then(function (res) {
+    if (!state.qr || !state.qr.open) return;
+    if (res.status === 'ok') {
+      state.qr.status = 'ok';
+      state.qr.message = res.message || '登录成功';
+      renderQrModal();
+      toast('夸克账号登录成功', 'ok');
+      setTimeout(function () { if (state.qr && state.qr.status === 'ok') { closeModal(); renderApp(); } }, 700);
+      reloadConfig();
+    } else if (res.status === 'waiting') {
+      state.qr.message = res.message && res.message !== 'ok' && res.message !== 'waiting' ? res.message : '等待扫码…';
+      renderQrModal();
+      scheduleQrPoll();
+    } else {
+      state.qr.status = res.status || 'error';
+      state.qr.message = res.message || '二维码已失效';
+      renderQrModal();
+    }
+  }).catch(function () {
+    if (!state.qr || !state.qr.open) return;
+    state.qr.message = '网络波动，重试中…';
+    renderQrModal();
+    scheduleQrPoll();
+  });
+}
+function renderQrModal() {
+  var q = state.qr;
+  if (!q || !q.open) { $('modal-root').innerHTML = ''; return; }
+  var body = '';
+  if (q.loading) {
+    body = '<div class="loading-line" style="justify-content:center"><span class="spin"></span>正在获取二维码…</div>';
+  } else if (q.url) {
+    body = '<div class="qr-box"><div class="qr-frame">' + (q.status === 'waiting' || q.status === 'ok' ? makeQrSvg(q.url) : '<span class="muted small">二维码已失效</span>') + '</div>' +
+      '<div class="qr-state">' + (q.status === 'waiting' ? '<span class="spin"></span> ' : '') + esc(q.message) + '</div></div>';
+  } else {
+    body = '<div class="err-box">' + esc(q.message) + '</div>';
+  }
+  $('modal-root').innerHTML =
+    '<div class="modal-mask" data-action="modal-mask"><div class="modal" style="max-width:400px">' +
+      '<div class="modal-head"><h3>扫码登录夸克</h3><button class="x-btn" data-action="modal-close">' + icon('x') + '</button></div>' +
+      '<div class="modal-body">' + body + '</div>' +
+      '<div class="modal-foot"><button class="btn ghost" data-action="qr-refresh">' + icon('refresh') + '刷新二维码</button><button class="btn ghost" data-action="modal-close">关闭</button></div>' +
+    '</div></div>';
+}
+
+// ---------------- 事件 ----------------
+document.addEventListener('click', function (e) {
+  var el = e.target.closest('[data-action]');
+  if (!el) return;
+  var a = el.getAttribute('data-action');
+  var id = el.getAttribute('data-id') || '';
+  if (a === 'nav') {
+    e.preventDefault();
+    if (state.view !== id) location.hash = '#/' + id;
+    return;
+  }
+  handleAction(a, id, el, e);
+});
+
+function handleAction(a, id, el, ev) {
+  closeCtxMenu();
+  switch (a) {
+    case 'refresh-overview':
+      reloadConfig().then(function () { toast('已刷新', 'ok'); });
+      break;
+    case 'copy-strm-dir':
+      copyText((state.config && state.config.strm_dir) || '');
+      break;
+    case 'scan-all':
+      scanAll();
+      break;
+    case 'scan-lib':
+      scanOne(id, el);
+      break;
+    case 'scan-lib-force': {
+      var libF = null;
+      ((state.config && state.config.libraries) || []).forEach(function (l) { if (l.id === id) libF = l; });
+      openConfirm({
+        title: '强制清理多余的 STRM',
+        message: '将对「' + (libF ? libF.name : '') + '」按夸克网盘当前内容强制清理 .strm（只删除本地 .strm 文件，不会动夸克网盘里的文件）。确定继续吗？',
+        okText: '强制清理',
+        danger: true,
+        onOk: function () { scanOne(id, null, true); }
+      });
+      break;
+    }
+    case 'open-picker':
+      openPicker();
+      break;
+    case 'open-lib-folder':
+      enterLibraryFolder(id);
+      break;
+    case 'picker-enter': {
+      var fid = el.getAttribute('data-fid');
+      var name = el.getAttribute('data-name');
+      state.picker.trail.push({ fid: fid, name: name });
+      pickerLoad(fid);
+      break;
+    }
+    case 'picker-crumb': {
+      var idx = parseInt(el.getAttribute('data-idx'), 10);
+      state.picker.trail = state.picker.trail.slice(0, idx + 1);
+      pickerLoad(state.picker.trail[idx].fid);
+      break;
+    }
+    case 'picker-choose':
+      pickerChoose();
+      break;
+    case 'modal-close':
+    case 'confirm-cancel':
+      closeModal();
+      break;
+    case 'modal-mask':
+      if (el === ev.target) closeModal();
+      break;
+    case 'confirm-ok': {
+      var cb = state.confirm && state.confirm.onOk;
+      closeModal();
+      if (cb) cb();
+      break;
+    }
+    case 'edit-lib':
+      openEditLib(id);
+      break;
+    case 'edit-lib-save': {
+      var payload = {
+        name: ($('el-name') || {}).value || '',
+        local_subdir: ($('el-sub') || {}).value || '',
+        enabled: !!($('el-enabled') && $('el-enabled').checked)
+      };
+      api('PUT', '/api/libraries/' + encodeURIComponent(id), payload).then(function () {
+        closeModal();
+        toast('媒体库已更新；如修改了本地子目录，请重新扫描', 'ok');
+        reloadConfig();
+      }).catch(function (err) { toast(err.message, 'err'); });
+      break;
+    }
+    case 'delete-lib': {
+      var lib = null;
+      ((state.config && state.config.libraries) || []).forEach(function (l) { if (l.id === id) lib = l; });
+      openConfirm({
+        title: '移除媒体库',
+        message: '移除「' + (lib ? lib.name : '') + '」的映射？已生成的 .strm 文件会保留在本地目录，不会删除夸克网盘里的文件。',
+        okText: '移除',
+        danger: true,
+        onOk: function () {
+          api('DELETE', '/api/libraries/' + encodeURIComponent(id)).then(function () {
+            toast('已移除媒体库映射', 'ok');
+            reloadConfig();
+          }).catch(function (err) { toast(err.message, 'err'); });
+        }
+      });
+      break;
+    }
+    case 'files-sort': {
+      var key = el.getAttribute('data-key');
+      var sfid = el.getAttribute('data-fid') || state.files.stack[state.files.stack.length - 1].fid;
+      var f = state.files;
+      if (!f.sorts) f.sorts = {};
+      var cur = f.sorts[sfid] || { key: 'name', dir: 'asc' };
+      if (cur.key === key) {
+        cur = { key: key, dir: cur.dir === 'asc' ? 'desc' : 'asc' };
+      } else {
+        cur = { key: key, dir: key === 'name' ? 'asc' : 'desc' };
+      }
+      f.sorts[sfid] = cur;
+      renderApp();
+      break;
+    }
+    case 'files-refresh':
+      loadFiles(state.files.stack[state.files.stack.length - 1].fid);
+      toast('正在刷新目录…');
+      break;
+    case 'files-crumb': {
+      resetRenamePanelState();
+      var i2 = parseInt(el.getAttribute('data-idx'), 10);
+      state.files.stack = state.files.stack.slice(0, i2 + 1);
+      state.files.entries = [];
+      loadFiles(state.files.stack[i2].fid);
+      break;
+    }
+    case 'files-dir': {
+      resetRenamePanelState();
+      var dfid = el.getAttribute('data-fid');
+      var dname = el.getAttribute('data-name');
+      state.files.stack.push({ fid: dfid, name: dname });
+      state.files.entries = [];
+      loadFiles(dfid);
+      break;
+    }
+    case 'lib-from-dir': {
+      var lfid = el.getAttribute('data-fid');
+      var lname = el.getAttribute('data-name');
+      var stack2 = state.files.stack.slice();
+      var lpath = filesPathOf(stack2) + '/' + lname;
+      var ltrail = stack2.slice(1).map(function (t) { return { fid: t.fid, name: t.name }; });
+      ltrail.push({ fid: lfid, name: lname });
+      api('POST', '/api/libraries', { fid: lfid, path: lpath, trail: ltrail }).then(function (lib2) {
+        toast('已添加媒体库「' + lib2.name + '」，去「媒体库」点扫描生成 STRM', 'ok');
+        reloadConfig();
+      }).catch(function (err) { toast(err.message, 'err'); });
+      break;
+    }
+    case 'copy-stream':
+      api('GET', '/api/stream-url?fid=' + encodeURIComponent(el.getAttribute('data-fid')) + '&name=' + encodeURIComponent(el.getAttribute('data-name') || '')).then(function (res) {
+        copyText(res.url);
+      }).catch(function (err) { toast(err.message, 'err'); });
+      break;
+    case 'rename-open': {
+      var stk = state.files.stack;
+      var cdir = stk[stk.length - 1];
+      openRenamePanel(cdir.fid, cdir.name, filesPathOf(stk));
+      renderApp();
+      break;
+    }
+    case 'rename-close':
+      closeRenamePanel();
+      break;
+    case 'rename-repreview':
+      state.rename.applied = null;
+      loadRenamePreview(true);
+      break;
+    case 'rename-apply':
+      confirmRenameApply();
+      break;
+    case 'rename-undo': {
+      var batch = null;
+      (state.rename.history || []).forEach(function (b) { if (b.id === id) batch = b; });
+      openConfirm({
+        title: '撤销重命名',
+        message: '把这次批次里的 ' + (batch ? (batch.items || []).filter(function (x) { return x.ok; }).length : 0) + ' 个文件改回原来的名字？',
+        okText: '撤销',
+        danger: true,
+        onOk: function () {
+          toast('正在撤销…');
+          api('POST', '/api/rename/undo', { id: id }).then(function (res) {
+            toast('撤销完成：成功 ' + res.ok + '，失败 ' + res.failed + (res.message ? '（' + res.message + '）' : ''), res.failed ? 'warn' : 'ok');
+            state.rename.applied = null;
+            loadRenameHistory();
+            reloadConfig(false);
+            if (state.rename.fid) loadRenamePreview(true, true);
+          }).catch(function (err) { toast(err.message, 'err'); });
+        }
+      });
+      break;
+    }
+    case 'ctx-open': {
+      resetRenamePanelState();
+      var ofid = el.getAttribute('data-fid');
+      var oname = el.getAttribute('data-name');
+      state.files.stack.push({ fid: ofid, name: oname });
+      state.files.entries = [];
+      loadFiles(ofid);
+      break;
+    }
+    case 'file-rename-ask':
+      openRenamePrompt(el.getAttribute('data-fid'), el.getAttribute('data-name'), el.getAttribute('data-dir') === '1', el.getAttribute('data-video') === '1');
+      break;
+    case 'file-rename-save': {
+      var rfid = el.getAttribute('data-fid');
+      var rold = el.getAttribute('data-old');
+      var risdir = el.getAttribute('data-dir') === '1';
+      var inp = $('fr-name');
+      var rnew = inp ? inp.value.trim() : '';
+      if (!rnew) { toast('请输入新名称', 'warn'); break; }
+      if (rnew === rold) { closeModal(); break; }
+      el.disabled = true;
+      el.innerHTML = '<span class="spin"></span>保存中…';
+      api('POST', '/api/files/rename', { fid: rfid, old_name: rold, new_name: rnew, is_dir: risdir }).then(function () {
+        closeModal();
+        toast('已重命名为「' + rnew + '」', 'ok');
+        loadFiles(state.files.stack[state.files.stack.length - 1].fid);
+      }).catch(function (err) {
+        toast(err.message, 'err');
+        el.disabled = false;
+        el.textContent = '保存';
+      });
+      break;
+    }
+    case 'delete-ask':
+      openDeleteConfirm([{ fid: el.getAttribute('data-fid'), name: el.getAttribute('data-name'), dir: el.getAttribute('data-dir') === '1' }]);
+      break;
+    case 'files-delete-selected': {
+      var sel = state.files.selected || {};
+      var items = Object.keys(sel).map(function (k) { return sel[k]; });
+      openDeleteConfirm(items);
+      break;
+    }
+    case 'check-account': {
+      var b = el;
+      b.disabled = true;
+      b.innerHTML = '<span class="spin"></span>检查中…';
+      checkAccount(false).then(function () { if (document.body.contains(b)) { b.disabled = false; b.innerHTML = icon('refresh') + '检查账号'; } });
+      break;
+    }
+    case 'save-cookie':
+      saveCookie();
+      break;
+    case 'qr-open':
+      openQrModal();
+      break;
+    case 'qr-refresh':
+      clearTimeout(qrTimer);
+      openQrModal();
+      break;
+    case 'save-settings':
+      saveSettings();
+      break;
+  }
+}
+
+document.addEventListener('input', function (e) {
+  var t = e.target;
+  if (!t) return;
+  if (t.id === 'cookie-input') state.settings.cookieDraft = t.value;
+  else if (t.id === 'set-base') state.settings.base = t.value;
+  else if (t.id === 'set-strm') state.settings.strmDir = t.value;
+  else if (t.id === 'set-interval') state.settings.interval = t.value;
+  else if (t.id === 'rn-series') { state.rename.series = t.value; scheduleRenamePreview(); }
+  else if (t.id === 'rn-season') { state.rename.season = t.value; scheduleRenamePreview(); }
+  else if (t.getAttribute && t.getAttribute('data-role') === 'rn-name') {
+    state.rename.edits[t.getAttribute('data-fid')] = t.value;
+  }
+});
+
+document.addEventListener('change', function (e) {
+  var t = e.target;
+  if (!t) return;
+  if (t.name === 'play_mode') {
+    state.settings.play_mode = t.value;
+    renderApp();
+  } else if (t.getAttribute && t.getAttribute('data-role') === 'rn-check') {
+    state.rename.checked[t.getAttribute('data-fid')] = t.checked;
+    updateRenameButton();
+  } else if (t.id === 'files-check-all') {
+    var f = state.files;
+    f.selected = {};
+    if (t.checked) {
+      f.entries.forEach(function (e) { f.selected[e.fid] = { fid: e.fid, name: e.name, dir: e.dir }; });
+    }
+    renderApp();
+  } else if (t.classList && t.classList.contains('file-check')) {
+    var fid = t.getAttribute('data-fid');
+    if (t.checked) state.files.selected[fid] = { fid: fid, name: t.getAttribute('data-name'), dir: t.getAttribute('data-dir') === '1' };
+    else delete state.files.selected[fid];
+    renderApp();
+  }
+});
+
+// 右键菜单与点击外部关闭
+document.addEventListener('contextmenu', function (e) {
+  if (state.view !== 'files' || state.files.renameOpen) return;
+  var tr = e.target.closest && e.target.closest('tr[data-row]');
+  if (!tr) return;
+  e.preventDefault();
+  state.ctxMenu = {
+    x: e.clientX, y: e.clientY,
+    fid: tr.getAttribute('data-fid'), name: tr.getAttribute('data-name'),
+    dir: tr.getAttribute('data-dir'), video: tr.getAttribute('data-video')
+  };
+  renderCtxMenu();
+});
+document.addEventListener('mousedown', function (e) {
+  if (state.ctxMenu && !(e.target.closest && e.target.closest('.ctx-menu'))) closeCtxMenu();
+}, true);
+window.addEventListener('scroll', closeCtxMenu, true);
+window.addEventListener('resize', closeCtxMenu);
+
+document.addEventListener('keydown', function (e) {
+  if (e.key === 'Escape') {
+    if (state.ctxMenu) { closeCtxMenu(); return; }
+    if ($('modal-root').innerHTML) closeModal();
+    return;
+  }
+  if (e.key === 'Enter' && document.activeElement && document.activeElement.id === 'fr-name') {
+    var btn = document.querySelector('[data-action="file-rename-save"]');
+    if (btn && !btn.disabled) { e.preventDefault(); btn.click(); }
+  }
+});
+
+boot();
+})();

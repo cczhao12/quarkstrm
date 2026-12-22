@@ -1,0 +1,597 @@
+package server
+
+import (
+	"bytes"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/cookiejar"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"quarkstrm/internal/quark"
+)
+
+type mockQ struct {
+	mu       sync.Mutex
+	renamed  map[string]string
+	deleted  map[string]bool
+	validCK  string
+	cdns     []string
+	cdnRange string
+	srv      *httptest.Server
+}
+
+func newMockQ(t *testing.T) *mockQ {
+	t.Helper()
+	m := &mockQ{renamed: map[string]string{}, deleted: map[string]bool{}, validCK: "__pus=good"}
+	mux := http.NewServeMux()
+	authed := func(r *http.Request) bool {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		return strings.Contains(r.Header.Get("Cookie"), m.validCK)
+	}
+	mux.HandleFunc("/account/info", func(w http.ResponseWriter, r *http.Request) {
+		if !authed(r) {
+			_, _ = w.Write([]byte(`{"success":true,"data":{},"code":"OK"}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"success":true,"data":{"nickname":"楠哥的夸克"},"code":"OK"}`))
+	})
+	mux.HandleFunc("/1/clouddrive/file/sort", func(w http.ResponseWriter, r *http.Request) {
+		if !authed(r) {
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"status":401,"code":401,"message":"require login"}`))
+			return
+		}
+		var list []map[string]any
+		f := func(fid, name string, size int64) map[string]any {
+			return map[string]any{"fid": fid, "file_name": name, "file": true, "size": size}
+		}
+		d := func(fid, name string) map[string]any {
+			return map[string]any{"fid": fid, "file_name": name, "file": false, "dir": true}
+		}
+		switch r.URL.Query().Get("pdir_fid") {
+		case "0":
+			list = []map[string]any{d("d1", "电视剧"), d("d2", "电影"), f("fx", "readme.txt", 10)}
+		case "d1":
+			list = []map[string]any{d("d3", "庆余年"), d("d4", "繁花")}
+		case "d2":
+			list = []map[string]any{f("f4", "流浪地球.mkv", 5000)}
+		case "d3":
+			list = []map[string]any{f("f1", "01.mp4", 1000), f("f2", "02.mp4", 2000), f("f3", "note.txt", 5)}
+		case "d4":
+			list = []map[string]any{f("f5", "繁花.S01E01.2160p.mp4", 3000)}
+		}
+		m.mu.Lock()
+		kept := make([]map[string]any, 0, len(list))
+		for _, it := range list {
+			if fid, _ := it["fid"].(string); !m.deleted[fid] {
+				kept = append(kept, it)
+			}
+		}
+		m.mu.Unlock()
+		resp := map[string]any{"status": 200, "code": 0, "data": map[string]any{"list": kept}}
+		_ = json.NewEncoder(w).Encode(resp)
+	})
+	mux.HandleFunc("/1/clouddrive/file/download", func(w http.ResponseWriter, r *http.Request) {
+		if !authed(r) {
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"status":401,"code":401,"message":"require login"}`))
+			return
+		}
+		var body struct {
+			Fids []string `json:"fids"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		u := m.srv.URL + "/cdn/" + body.Fids[0]
+		resp := map[string]any{"status": 200, "code": 0, "data": []map[string]any{{"fid": body.Fids[0], "download_url": u}}}
+		_ = json.NewEncoder(w).Encode(resp)
+	})
+	mux.HandleFunc("/cdn/", func(w http.ResponseWriter, r *http.Request) {
+		m.mu.Lock()
+		m.cdns = append(m.cdns, r.URL.Path)
+		m.mu.Unlock()
+		if !strings.Contains(r.Header.Get("User-Agent"), "quark-cloud-drive") {
+			t.Errorf("CDN missing quark UA: %q", r.Header.Get("User-Agent"))
+		}
+		payload := []byte("0123456789abcdefghij")
+		w.Header().Set("Content-Type", "video/mp4")
+		w.Header().Set("Accept-Ranges", "bytes")
+		if rg := r.Header.Get("Range"); strings.HasPrefix(rg, "bytes=") {
+			spec := strings.TrimPrefix(rg, "bytes=")
+			parts := strings.SplitN(spec, "-", 2)
+			a, b := 0, len(payload)-1
+			if parts[0] == "" {
+				// 后缀范围 bytes=-N
+				n := atoi(parts[1])
+				a = len(payload) - n
+				if a < 0 {
+					a = 0
+				}
+			} else {
+				a = atoi(parts[0])
+				if len(parts) == 2 && parts[1] != "" {
+					b = atoi(parts[1])
+				}
+			}
+			if b >= len(payload) {
+				b = len(payload) - 1
+			}
+			if a >= len(payload) || b < a {
+				w.Header().Set("Content-Range", "bytes */"+itoa(len(payload)))
+				w.WriteHeader(http.StatusRequestedRangeNotSatisfiable)
+				return
+			}
+			w.Header().Set("Content-Range", "bytes "+itoa(a)+"-"+itoa(b)+"/"+itoa(len(payload)))
+			w.Header().Set("Content-Length", itoa(b-a+1))
+			w.WriteHeader(http.StatusPartialContent)
+			if r.Method == http.MethodGet {
+				_, _ = w.Write(payload[a : b+1])
+			}
+			return
+		}
+		w.Header().Set("Content-Length", itoa(len(payload)))
+		if r.Method == http.MethodGet {
+			_, _ = w.Write(payload)
+		}
+	})
+	mux.HandleFunc("/1/clouddrive/file/delete", func(w http.ResponseWriter, r *http.Request) {
+		if !authed(r) {
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"status":401,"code":401,"message":"require login"}`))
+			return
+		}
+		var body struct {
+			ActionType int      `json:"action_type"`
+			Filelist   []string `json:"filelist"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		if body.ActionType != 2 || len(body.Filelist) == 0 {
+			_, _ = w.Write([]byte(`{"status":400,"code":31009,"message":"参数不正确"}`))
+			return
+		}
+		m.mu.Lock()
+		for _, fid := range body.Filelist {
+			m.deleted[fid] = true
+		}
+		m.mu.Unlock()
+		_, _ = w.Write([]byte(`{"status":200,"code":0,"data":{}}`))
+	})
+	mux.HandleFunc("/1/clouddrive/file/rename", func(w http.ResponseWriter, r *http.Request) {
+		if !authed(r) {
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"status":401,"code":401,"message":"require login"}`))
+			return
+		}
+		var body struct {
+			Fid      string `json:"fid"`
+			FileName string `json:"file_name"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		if strings.Contains(body.FileName, "FAIL") {
+			_, _ = w.Write([]byte(`{"status":400,"code":31008,"message":"同名文件已存在"}`))
+			return
+		}
+		m.mu.Lock()
+		m.renamed[body.Fid] = body.FileName
+		m.mu.Unlock()
+		_, _ = w.Write([]byte(`{"status":200,"code":0,"data":{}}`))
+	})
+	m.srv = httptest.NewServer(mux)
+	t.Cleanup(m.srv.Close)
+	return m
+}
+
+func atoi(s string) int {
+	n := 0
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			break
+		}
+		n = n*10 + int(r-'0')
+	}
+	return n
+}
+
+func itoa(n int) string {
+	if n == 0 {
+		return "0"
+	}
+	var b []byte
+	for n > 0 {
+		b = append([]byte{byte('0' + n%10)}, b...)
+		n /= 10
+	}
+	return string(b)
+}
+
+type testEnv struct {
+	t       *testing.T
+	app     *Server
+	srv     *httptest.Server
+	mock    *mockQ
+	client  *http.Client
+	baseURL string
+	noRedir *http.Client
+	anon    *http.Client
+}
+
+func newTestEnv(t *testing.T) *testEnv {
+	t.Helper()
+	m := newMockQ(t)
+	root := t.TempDir()
+	app, err := New(Options{
+		DataDir:         filepath.Join(root, "data"),
+		StrmDir:         filepath.Join(root, "strm"),
+		Version:         "test",
+		QuarkEndpoints:  quark.Endpoints{PC: m.srv.URL, Pan: m.srv.URL, UOP: m.srv.URL},
+		DisableAutoSync: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(app.Close)
+	srv := httptest.NewServer(app)
+	t.Cleanup(srv.Close)
+	jar, _ := cookiejar.New(nil)
+	return &testEnv{
+		t:       t,
+		app:     app,
+		srv:     srv,
+		mock:    m,
+		client:  &http.Client{Jar: jar, Timeout: 30 * time.Second},
+		baseURL: srv.URL,
+		noRedir: &http.Client{Jar: jar, Timeout: 30 * time.Second, CheckRedirect: func(req *http.Request, via []*http.Request) error { return http.ErrUseLastResponse }},
+		anon:    &http.Client{Timeout: 30 * time.Second, CheckRedirect: func(req *http.Request, via []*http.Request) error { return http.ErrUseLastResponse }},
+	}
+}
+
+func (e *testEnv) do(method, path string, body any, client *http.Client) (int, map[string]any, http.Header) {
+	e.t.Helper()
+	if client == nil {
+		client = e.client
+	}
+	var rdr io.Reader
+	if body != nil {
+		b, _ := json.Marshal(body)
+		rdr = bytes.NewReader(b)
+	}
+	req, err := http.NewRequest(method, e.baseURL+path, rdr)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	req.Header.Set("X-Requested-With", "quarkstrm")
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(resp.Body)
+	var out map[string]any
+	_ = json.Unmarshal(raw, &out)
+	return resp.StatusCode, out, resp.Header
+}
+
+func TestFullFlow(t *testing.T) {
+	oldChunk := streamChunkSize
+	streamChunkSize = 6 // 让 20 字节的 mock 文件跨越多个分块
+	defer func() { streamChunkSize = oldChunk }()
+	e := newTestEnv(t)
+
+	// 1. 无密码模式：直接可读配置；但写请求缺少 X-Requested-With 会被拒绝（防跨站调用）
+	code, _, _ := e.do("GET", "/api/config", nil, e.anon)
+	if code != 200 {
+		t.Fatalf("config without password should be 200, got %d", code)
+	}
+	reqG, _ := http.NewRequest("POST", e.baseURL+"/api/scan", strings.NewReader("{}"))
+	reqG.Header.Set("Content-Type", "application/json")
+	respG, errG := e.anon.Do(reqG)
+	if errG != nil {
+		t.Fatal(errG)
+	}
+	respG.Body.Close()
+	if respG.StatusCode != 403 {
+		t.Fatalf("write API without X-Requested-With should be 403, got %d", respG.StatusCode)
+	}
+	// 4. Cookie 无效
+	if code, _, _ := e.do("POST", "/api/account/cookie", map[string]any{"cookie": "__pus=bad"}, nil); code != 400 {
+		t.Fatalf("bad cookie should be 400, got %d", code)
+	}
+	// 5. Cookie 有效
+	code, res, _ := e.do("POST", "/api/account/cookie", map[string]any{"cookie": "Cookie: __pus=good; __kps=x"}, nil)
+	if code != 200 || res["ok"] != true {
+		t.Fatalf("save cookie = %d %v", code, res)
+	}
+	code, res, _ = e.do("GET", "/api/account", nil, nil)
+	if code != 200 || res["ok"] != true {
+		t.Fatalf("account = %v", res)
+	}
+	// 6. 浏览文件
+	code, res, _ = e.do("GET", "/api/files?fid=0", nil, nil)
+	if code != 200 {
+		t.Fatalf("files = %d %v", code, res)
+	}
+	entries := res["entries"].([]any)
+	if len(entries) != 3 {
+		t.Fatalf("entries = %v", entries)
+	}
+	first := entries[0].(map[string]any)
+	if first["dir"] != true || first["name"] != "电影" {
+		t.Fatalf("first entry should be dir 电影, got %v", first)
+	}
+	code, res, _ = e.do("GET", "/api/files?fid=d3", nil, nil)
+	if code != 200 || len(res["entries"].([]any)) != 3 {
+		t.Fatalf("files d3 = %d %v", code, res)
+	}
+	// 7. 添加媒体库
+	code, lib, _ := e.do("POST", "/api/libraries", map[string]any{"fid": "d1", "path": "/电视剧", "trail": []map[string]any{{"fid": "d1", "name": "电视剧"}}}, nil)
+	if code != 201 || lib["local_subdir"] != "电视剧" || lib["name"] != "电视剧" {
+		t.Fatalf("add library = %d %v", code, lib)
+	}
+	if tr, _ := lib["trail"].([]any); len(tr) != 1 || tr[0].(map[string]any)["fid"] != "d1" {
+		t.Fatalf("library trail = %v", lib["trail"])
+	}
+	libID := lib["id"].(string)
+	if code, _, _ := e.do("POST", "/api/libraries", map[string]any{"fid": "d1", "path": "/电视剧"}, nil); code != 409 {
+		t.Fatalf("duplicate library should be 409, got %d", code)
+	}
+	// 8. 扫描
+	code, res, _ = e.do("POST", "/api/libraries/"+libID+"/scan", map[string]any{}, nil)
+	if code != 200 {
+		t.Fatalf("scan = %d %v", code, res)
+	}
+	sum := res["summary"].(map[string]any)
+	if sum["added"].(float64) != 3 || sum["error"] != nil {
+		t.Fatalf("scan summary = %v", sum)
+	}
+	strmDir := e.app.st.StrmDir()
+	p1 := filepath.Join(strmDir, "电视剧", "庆余年", "01.strm")
+	b, err := os.ReadFile(p1)
+	if err != nil {
+		t.Fatalf("read strm: %v", err)
+	}
+	streamURL := strings.TrimSpace(string(b))
+	if !strings.HasPrefix(streamURL, e.baseURL+"/s/f1/") || !strings.HasSuffix(streamURL, "/01.mp4") {
+		t.Fatalf("strm content = %q", streamURL)
+	}
+	// 配置里的 public_base_url 应已自动写入
+	code, cfg, _ := e.do("GET", "/api/config", nil, nil)
+	if code != 200 || cfg["public_base_url"] != e.baseURL || cfg["strm_count"].(float64) != 3 {
+		t.Fatalf("config = %v", cfg)
+	}
+
+	// 9. 代理播放（带 Range，匿名访问）
+	req, _ := http.NewRequest("GET", streamURL, nil)
+	req.Header.Set("Range", "bytes=0-4")
+	resp, err := e.anon.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != 206 || string(body) != "01234" || !strings.HasPrefix(resp.Header.Get("Content-Range"), "bytes 0-4/20") {
+		t.Fatalf("proxy range: status=%d body=%q hdr=%v", resp.StatusCode, body, resp.Header)
+	}
+	// HEAD 请求
+	req, _ = http.NewRequest("HEAD", streamURL, nil)
+	resp, err = e.anon.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 200 || resp.Header.Get("Content-Length") != "20" {
+		t.Fatalf("proxy head: %d %v", resp.StatusCode, resp.Header)
+	}
+	// 无 Range 的完整 GET：应分 4 块（6+6+6+2）拼接成完整内容，返回 200 + 完整 Content-Length
+	req, _ = http.NewRequest("GET", streamURL, nil)
+	resp, err = e.anon.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ = io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != 200 || string(body) != "0123456789abcdefghij" || resp.Header.Get("Content-Length") != "20" {
+		t.Fatalf("chunked full GET: status=%d body=%q cl=%q", resp.StatusCode, body, resp.Header.Get("Content-Length"))
+	}
+	// 后缀范围 bytes=-5：走单连接透传，应返回最后 5 个字节
+	req, _ = http.NewRequest("GET", streamURL, nil)
+	req.Header.Set("Range", "bytes=-5")
+	resp, err = e.anon.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ = io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != 206 || string(body) != "fghij" {
+		t.Fatalf("suffix range: status=%d body=%q", resp.StatusCode, body)
+	}
+	// 越界起始位置应返回 416 或与上游一致的非 206
+	req, _ = http.NewRequest("GET", streamURL, nil)
+	req.Header.Set("Range", "bytes=100-200")
+	resp, err = e.anon.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 416 {
+		t.Fatalf("out of range should be 416, got %d", resp.StatusCode)
+	}
+	// 篡改签名 → 403
+	badURL := strings.Replace(streamURL, "/s/f1/", "/s/f1/000000000000000000000000/", 1)
+	req, _ = http.NewRequest("GET", badURL, nil)
+	resp, err = e.anon.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 403 {
+		t.Fatalf("bad sig should be 403, got %d", resp.StatusCode)
+	}
+
+	// 10. 302 直连模式
+	code, res, _ = e.do("PUT", "/api/config", map[string]any{"public_base_url": e.baseURL, "play_mode": "redirect", "scan_interval_min": 30}, nil)
+	if code != 200 || res["play_mode"] != "redirect" {
+		t.Fatalf("put config = %d %v", code, res)
+	}
+	req, _ = http.NewRequest("GET", streamURL, nil)
+	resp, err = e.anon.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 302 || !strings.HasPrefix(resp.Header.Get("Location"), e.mock.srv.URL+"/cdn/f1") {
+		t.Fatalf("302: status=%d location=%q", resp.StatusCode, resp.Header.Get("Location"))
+	}
+	// 切回代理
+	e.do("PUT", "/api/config", map[string]any{"public_base_url": e.baseURL, "play_mode": "proxy", "scan_interval_min": 30}, nil)
+
+	// 11. 重命名预览
+	code, res, _ = e.do("POST", "/api/rename/preview", map[string]any{"fid": "d3", "folder_name": "庆余年", "folder_path": "/电视剧/庆余年"}, nil)
+	if code != 200 {
+		t.Fatalf("preview = %d %v", code, res)
+	}
+	plan := res["plan"].(map[string]any)
+	if plan["series"] != "庆余年" || plan["renameable"].(float64) != 2 {
+		t.Fatalf("plan = %v", plan)
+	}
+	pitems := plan["items"].([]any)
+	var applyItems []map[string]any
+	for _, it := range pitems {
+		m := it.(map[string]any)
+		if m["status"] != "rename" {
+			t.Fatalf("unexpected status: %v", m)
+		}
+		applyItems = append(applyItems, map[string]any{"fid": m["fid"], "dir_fid": m["dir_fid"], "old_name": m["old_name"], "new_name": m["new_name"]})
+	}
+	// 12. 应用重命名
+	code, res, _ = e.do("POST", "/api/rename/apply", map[string]any{"folder_fid": "d3", "folder_path": "/电视剧/庆余年", "series": "庆余年", "items": applyItems}, nil)
+	if code != 200 || res["ok"].(float64) != 2 || res["failed"].(float64) != 0 {
+		t.Fatalf("apply = %d %v", code, res)
+	}
+	batchID := res["batch_id"].(string)
+	if e.mock.renamed["f1"] != "庆余年.S01E01.mp4" || e.mock.renamed["f2"] != "庆余年.S01E02.mp4" {
+		t.Fatalf("mock renamed = %v", e.mock.renamed)
+	}
+	// 13. 历史
+	code, res, _ = e.do("GET", "/api/rename/history", nil, nil)
+	if code != 200 || len(res["batches"].([]any)) != 1 {
+		t.Fatalf("history = %d %v", code, res)
+	}
+	// 14. 非法名称校验
+	code, res, _ = e.do("POST", "/api/rename/apply", map[string]any{"folder_fid": "d3", "items": []map[string]any{
+		{"fid": "f1", "dir_fid": "d3", "old_name": "01.mp4", "new_name": "a/b.mp4"},
+		{"fid": "f2", "dir_fid": "d3", "old_name": "02.mp4", "new_name": "bad.txt"},
+	}}, nil)
+	if code != 200 || res["failed"].(float64) != 2 || res["ok"].(float64) != 0 {
+		t.Fatalf("invalid apply = %d %v", code, res)
+	}
+	// 15. 撤销
+	code, res, _ = e.do("POST", "/api/rename/undo", map[string]any{"id": batchID}, nil)
+	if code != 200 || res["ok"].(float64) != 2 || res["failed"].(float64) != 0 {
+		t.Fatalf("undo = %d %v", code, res)
+	}
+	if e.mock.renamed["f1"] != "01.mp4" || e.mock.renamed["f2"] != "02.mp4" {
+		t.Fatalf("after undo = %v", e.mock.renamed)
+	}
+	// 重复撤销拒绝
+	if code, _, _ := e.do("POST", "/api/rename/undo", map[string]any{"id": batchID}, nil); code != 400 {
+		t.Fatalf("double undo should be 400")
+	}
+
+	// 16. 播放地址接口
+	code, res, _ = e.do("GET", "/api/stream-url?fid=f4&name=%E6%B5%81%E6%B5%AA%E5%9C%B0%E7%90%83.mkv", nil, nil)
+	if code != 200 || !strings.HasPrefix(res["url"].(string), e.baseURL+"/s/f4/") {
+		t.Fatalf("stream-url = %d %v", code, res)
+	}
+
+	// 16b. 网盘直接重命名（文件夹 / 文件）
+	code, res, _ = e.do("POST", "/api/files/rename", map[string]any{"fid": "d4", "old_name": "繁花", "new_name": "繁花 (2023)", "is_dir": true}, nil)
+	if code != 200 || e.mock.renamed["d4"] != "繁花 (2023)" {
+		t.Fatalf("rename folder = %d %v %v", code, res, e.mock.renamed)
+	}
+	if code, _, _ = e.do("POST", "/api/files/rename", map[string]any{"fid": "f5", "old_name": "繁花.S01E01.2160p.mp4", "new_name": "没有扩展名", "is_dir": false}, nil); code != 400 {
+		t.Fatalf("rename video without ext should be 400, got %d", code)
+	}
+	if code, _, _ = e.do("POST", "/api/files/rename", map[string]any{"fid": "f5", "old_name": "x.mp4", "new_name": "a/b.mp4", "is_dir": false}, nil); code != 400 {
+		t.Fatalf("rename with slash should be 400, got %d", code)
+	}
+	code, res, _ = e.do("POST", "/api/files/rename", map[string]any{"fid": "f5", "old_name": "繁花.S01E01.2160p.mp4", "new_name": "繁花 (2023).S01E01.mp4", "is_dir": false}, nil)
+	if code != 200 || e.mock.renamed["f5"] != "繁花 (2023).S01E01.mp4" {
+		t.Fatalf("rename file = %d %v", code, res)
+	}
+
+	// 16c. 批量删除 + 后台自动清理对应 .strm
+	pD4 := filepath.Join(strmDir, "电视剧", "繁花", "繁花.S01E01.2160p.strm")
+	if _, err := os.Stat(pD4); err != nil {
+		t.Fatalf("expected strm before delete: %v", err)
+	}
+	if code, _, _ = e.do("POST", "/api/files/delete", map[string]any{"fids": []string{}}, nil); code != 400 {
+		t.Fatalf("delete empty should be 400, got %d", code)
+	}
+	code, res, _ = e.do("POST", "/api/files/delete", map[string]any{"fids": []string{"f5"}}, nil)
+	if code != 200 || res["count"].(float64) != 1 {
+		t.Fatalf("delete = %d %v", code, res)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		if _, err := os.Stat(pD4); os.IsNotExist(err) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("strm for deleted file was not cleaned up by background rescan")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+
+	// 17. 自定义 STRM 输出目录：修改后清单清空，重新扫描在新目录生成
+	newDir := filepath.Join(t.TempDir(), "nas-strm")
+	if code, _, _ := e.do("PUT", "/api/config", map[string]any{"public_base_url": e.baseURL, "play_mode": "proxy", "scan_interval_min": 30, "strm_dir": "relative/path"}, nil); code != 400 {
+		t.Fatalf("relative strm_dir should be 400, got %d", code)
+	}
+	code, res, _ = e.do("PUT", "/api/config", map[string]any{"public_base_url": e.baseURL, "play_mode": "proxy", "scan_interval_min": 30, "strm_dir": newDir}, nil)
+	if code != 200 || res["strm_dir"] != newDir {
+		t.Fatalf("set strm_dir = %d %v", code, res["strm_dir"])
+	}
+	if res["strm_count"].(float64) != 0 {
+		t.Fatalf("manifest should be cleared after strm_dir change, strm_count=%v", res["strm_count"])
+	}
+	code, res, _ = e.do("POST", "/api/scan", map[string]any{}, nil)
+	if code != 200 {
+		t.Fatalf("scan after strm_dir change = %d %v", code, res)
+	}
+	if _, err := os.Stat(filepath.Join(newDir, "电视剧", "庆余年", "01.strm")); err != nil {
+		t.Fatalf("strm not generated in new dir: %v", err)
+	}
+
+	// 18. 夸克 Cookie 失效时给出明确提示
+	e.mock.mu.Lock()
+	e.mock.validCK = "__pus=changed"
+	e.mock.mu.Unlock()
+	code, res, _ = e.do("GET", "/api/account", nil, nil)
+	if code != 200 || res["ok"] != false || !strings.Contains(res["error"].(string), "失效") {
+		t.Fatalf("expired account = %d %v", code, res)
+	}
+	// 改密码不会影响已生成 .strm 的播放签名（旧地址仍然有效，但需要重新取直链的新文件会提示登录失效）
+	code, fresh, _ := e.do("GET", "/api/stream-url?fid=f5&name=x.mp4", nil, nil)
+	if code != 200 {
+		t.Fatalf("stream-url f5 = %d %v", code, fresh)
+	}
+	req, _ = http.NewRequest("GET", fresh["url"].(string), nil)
+	resp, err = e.anon.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusPreconditionFailed {
+		t.Fatalf("stream with expired cookie should be 412, got %d", resp.StatusCode)
+	}
+}
