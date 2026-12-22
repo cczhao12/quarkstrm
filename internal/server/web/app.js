@@ -21,7 +21,6 @@ var ICONS = {
   chevron: '<path d="m9 6 6 6-6 6"/>',
   down: '<path d="M12 3v12M7 11l5 5 5-5M4 20h16"/>',
   pin: '<path d="M9.5 3h5l-1 6 2.5 2.5h-8L10.5 9z"/><path d="M12 11.5V21"/>',
-  up: '<path d="M12 19V5M5 12l7-7 7 7"/>',
   grip: '<circle cx="9" cy="6" r="1.3" fill="currentColor" stroke="none"/><circle cx="15" cy="6" r="1.3" fill="currentColor" stroke="none"/><circle cx="9" cy="12" r="1.3" fill="currentColor" stroke="none"/><circle cx="15" cy="12" r="1.3" fill="currentColor" stroke="none"/><circle cx="9" cy="18" r="1.3" fill="currentColor" stroke="none"/><circle cx="15" cy="18" r="1.3" fill="currentColor" stroke="none"/>',
   list: '<path d="M8 6h13M8 12h13M8 18h13M3.5 6h.01M3.5 12h.01M3.5 18h.01"/>'
 };
@@ -325,24 +324,9 @@ function saveLibOrder(ids) {
     reloadConfig();
   });
 }
-// moveLibrary 把媒体库上移（dir=-1）一位并保存。
-function moveLibrary(id, dir) {
-  var libs = ((state.config && state.config.libraries) || []).slice();
-  var idx = -1;
-  libs.forEach(function (l, i) { if (l.id === id) idx = i; });
-  var j = idx + dir;
-  if (idx < 0 || j < 0 || j >= libs.length) return;
-  var tmp = libs[idx];
-  libs[idx] = libs[j];
-  libs[j] = tmp;
-  state.config.libraries = libs;
-  renderApp();
-  saveLibOrder(libs.map(function (l) { return l.id; }));
-}
-function libActionsHtml(lib, s, syncing, idx) {
+function libActionsHtml(lib, s, syncing) {
   var dis = syncing ? ' disabled' : '';
   var h = [];
-  h.push('<button class="btn ghost sm" data-action="move-lib-up" data-id="' + esc(lib.id) + '"' + (idx <= 0 ? ' disabled' : '') + ' title="上移一位">' + icon('up') + '上移</button>');
   h.push('<button class="btn primary sm" data-action="scan-lib" data-id="' + esc(lib.id) + '"' + dis + '>' + icon('refresh') + '生成STRM</button>');
   if (s && s.warning && s.warning.indexOf('批量删除保护') >= 0) {
     h.push('<button class="btn danger sm" data-action="scan-lib-force" data-id="' + esc(lib.id) + '"' + dis + ' title="确认网盘里确实少了这些文件后，清理多余的 .strm">' + icon('trash') + '强制清理</button>');
@@ -365,7 +349,7 @@ function pageLibraries() {
   var libs = c.libraries || [];
   var compact = libsCompactPref();
   var h = [];
-  h.push('<div class="page-head"><div><h1>媒体库</h1><p class="sub">每个媒体库对应夸克里的一个文件夹，点「生成STRM」把视频生成 .strm 到本地目录。拖动左侧把手或点「上移」可调整排列顺序。</p></div>' +
+  h.push('<div class="page-head"><div><h1>媒体库</h1><p class="sub">每个媒体库对应夸克里的一个文件夹，点「生成STRM」把视频生成 .strm 到本地目录。拖动左侧把手可调整排列顺序。</p></div>' +
     '<div class="head-actions">' +
       '<button class="btn ghost" data-action="toggle-lib-layout" title="切换紧凑 / 详细布局">' + icon('list') + (compact ? '详细布局' : '紧凑布局') + '</button>' +
       '<button class="btn ghost" data-action="scan-all"' + (c.syncing ? ' disabled' : '') + '>' + (c.syncing ? '<span class="spin"></span>生成中…' : icon('refresh') + '全部生成STRM') + '</button>' +
@@ -378,7 +362,7 @@ function pageLibraries() {
   if (compact) {
     h.push('<div class="card slim"><div class="row"><span class="hint">本地目录</span><code class="grow">' + esc(c.strm_dir || '') + '</code><button class="btn ghost sm" data-action="copy-strm-dir">' + icon('link') + '复制</button></div></div>');
     h.push('<div class="card lib-list">');
-    libs.forEach(function (lib, idx) {
+    libs.forEach(function (lib) {
       var s = lib.last_scan || null;
       h.push('<div class="lib-row" data-lib-id="' + esc(lib.id) + '">' +
         '<span class="drag-handle" draggable="true" data-drag-lib="' + esc(lib.id) + '" title="按住拖动调整顺序">' + icon('grip') + '</span>' +
@@ -389,13 +373,13 @@ function pageLibraries() {
         '<span class="lib-time">' + (s ? '生成 ' + fmtTime(s.at) : '尚未生成') + '</span>' +
         libScanBadges(s) + '</div>');
       h.push('<div class="lib-sub"><span class="pill">' + icon('folder') + '夸克 ' + esc(lib.remote_path || ('fid:' + lib.remote_fid)) + '</span><span class="pill">本地 ' + esc(lib.local_subdir) + '</span><span class="pill">' + (lib.file_count || 0) + ' 个视频</span></div>');
-      h.push('</div><div class="lib-actions">' + libActionsHtml(lib, s, c.syncing, idx) + '</div></div>');
+      h.push('</div><div class="lib-actions">' + libActionsHtml(lib, s, c.syncing) + '</div></div>');
     });
     h.push('</div>');
     return h.join('');
   }
   h.push('<div class="card"><div class="card-title"><h2>本地目录</h2><span class="hint">把 Jellyfin 的媒体库指向这里</span></div><div class="row"><code class="grow">' + esc(c.strm_dir || '') + '</code><button class="btn ghost sm" data-action="copy-strm-dir">' + icon('link') + '复制</button></div></div>');
-  libs.forEach(function (lib, idx) {
+  libs.forEach(function (lib) {
     var s = lib.last_scan || null;
     h.push('<div class="card mt16 lib-card" data-lib-id="' + esc(lib.id) + '"><div class="lib">' +
       '<span class="drag-handle" draggable="true" data-drag-lib="' + esc(lib.id) + '" title="按住拖动调整顺序">' + icon('grip') + '</span>' +
@@ -403,7 +387,7 @@ function pageLibraries() {
     h.push('<div class="lib-name">' + esc(lib.name) + (lib.enabled ? '' : ' <span class="badge muted">已停用</span>') + '</div>');
     h.push('<div class="lib-meta"><span class="pill">' + icon('folder') + '夸克 ' + esc(lib.remote_path || ('fid:' + lib.remote_fid)) + '</span><span class="pill">本地 ' + esc(lib.local_subdir) + '</span><span class="pill">' + (lib.file_count || 0) + ' 个视频已生成</span></div>');
     h.push('<div class="lib-scan">' + (s ? '<span>上次生成 ' + fmtTime(s.at) + '</span>' + libScanBadges(s) : '尚未生成过') + '</div>');
-    h.push('</div><div class="lib-actions">' + libActionsHtml(lib, s, c.syncing, idx) + '</div></div></div>');
+    h.push('</div><div class="lib-actions">' + libActionsHtml(lib, s, c.syncing) + '</div></div></div>');
   });
   return h.join('');
 }
@@ -1373,9 +1357,6 @@ function handleAction(a, id, el, ev) {
       if (cb) cb();
       break;
     }
-    case 'move-lib-up':
-      moveLibrary(id, -1);
-      break;
     case 'toggle-lib-layout': {
       var nextCompact = !libsCompactPref();
       try { localStorage.setItem('qs_libs_compact', nextCompact ? '1' : '0'); } catch (e) {}

@@ -24,6 +24,7 @@ type mockQ struct {
 	validCK  string
 	cdns     []string
 	cdnRange string
+	cdnHook  func(w http.ResponseWriter, r *http.Request, a, b int) bool // 测试注入上游故障；返回 true 表示已接管响应
 	srv      *httptest.Server
 }
 
@@ -137,6 +138,12 @@ func newMockQ(t *testing.T) *mockQ {
 			if a >= len(payload) || b < a {
 				w.Header().Set("Content-Range", "bytes */"+itoa(len(payload)))
 				w.WriteHeader(http.StatusRequestedRangeNotSatisfiable)
+				return
+			}
+			m.mu.Lock()
+			hook := m.cdnHook
+			m.mu.Unlock()
+			if hook != nil && hook(w, r, a, b) {
 				return
 			}
 			w.Header().Set("Content-Range", "bytes "+itoa(a)+"-"+itoa(b)+"/"+itoa(len(payload)))
@@ -683,5 +690,93 @@ func TestFullFlow(t *testing.T) {
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusPreconditionFailed {
 		t.Fatalf("stream with expired cookie should be 412, got %d", resp.StatusCode)
+	}
+}
+
+// TestProxyChunkRetriesAndResume 验证分块代理在遇到上游限流/直链失效、Content-Range 异常、
+// 以及分块传输中途断流时，会自动刷新直链或从断点续传，最终仍向客户端交付完整内容
+// （而不是像旧实现那样静默提前结束响应，导致 VLC 进度条闪一下就没反应）。
+func TestProxyChunkRetriesAndResume(t *testing.T) {
+	oldChunk := streamChunkSize
+	streamChunkSize = 6 // 20 字节的 mock 文件分成 0-5 / 6-11 / 12-17 / 18-19 四块
+	defer func() { streamChunkSize = oldChunk }()
+	e := newTestEnv(t)
+	if code, _, _ := e.do("POST", "/api/account/cookie", map[string]any{"cookie": "__pus=good"}, nil); code != 200 {
+		t.Fatalf("save cookie failed: %d", code)
+	}
+
+	var mu sync.Mutex
+	attempts := map[string]int{}
+	e.mock.mu.Lock()
+	e.mock.cdnHook = func(w http.ResponseWriter, r *http.Request, a, b int) bool {
+		key := itoa(a) + "-" + itoa(b)
+		mu.Lock()
+		attempts[key]++
+		n := attempts[key]
+		mu.Unlock()
+		switch {
+		case a == 0 && n <= 2:
+			// 首块连续两次 503：应在写出响应头之前重试成功
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return true
+		case a == 6 && n == 1:
+			// 第二块首次返回 403（模拟直链过期/被拒）：应刷新直链重试
+			w.WriteHeader(http.StatusForbidden)
+			return true
+		case a == 12 && n == 1:
+			// 第三块写到一半上游断开：应保留已收到的 2 字节并从偏移 14 续传
+			w.Header().Set("Content-Type", "video/mp4")
+			w.Header().Set("Content-Range", "bytes 12-17/20")
+			w.Header().Set("Content-Length", "6")
+			w.WriteHeader(http.StatusPartialContent)
+			_, _ = w.Write([]byte("cd"))
+			if f, ok := w.(http.Flusher); ok {
+				f.Flush()
+			}
+			panic(http.ErrAbortHandler)
+		case a == 14 && n == 1:
+			// 续传时上游返回起点不符的 Content-Range：应识别并重试
+			w.Header().Set("Content-Type", "video/mp4")
+			w.Header().Set("Content-Range", "bytes 0-1/20")
+			w.Header().Set("Content-Length", "2")
+			w.WriteHeader(http.StatusPartialContent)
+			_, _ = w.Write([]byte("01"))
+			return true
+		}
+		return false
+	}
+	e.mock.mu.Unlock()
+
+	url := e.app.streamURL(e.baseURL, "f1", "多喜一家人.S01E02.mp4")
+	req, _ := http.NewRequest("GET", url, nil)
+	req.Header.Set("Range", "bytes=0-")
+	resp, err := e.anon.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, rerr := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if rerr != nil {
+		t.Fatalf("read stream: %v", rerr)
+	}
+	if resp.StatusCode != http.StatusPartialContent || string(body) != "0123456789abcdefghij" {
+		t.Fatalf("status=%d body=%q CR=%q", resp.StatusCode, body, resp.Header.Get("Content-Range"))
+	}
+	if resp.Header.Get("Content-Length") != "20" {
+		t.Fatalf("Content-Length = %q", resp.Header.Get("Content-Length"))
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if attempts["0-5"] != 3 {
+		t.Fatalf("first chunk attempts = %d, want 3", attempts["0-5"])
+	}
+	if attempts["6-11"] != 2 {
+		t.Fatalf("second chunk attempts = %d, want 2", attempts["6-11"])
+	}
+	if attempts["12-17"] != 1 {
+		t.Fatalf("partial third chunk attempts = %d, want 1", attempts["12-17"])
+	}
+	if attempts["14-19"] != 2 {
+		t.Fatalf("resume chunk attempts = %d, want 2", attempts["14-19"])
 	}
 }
