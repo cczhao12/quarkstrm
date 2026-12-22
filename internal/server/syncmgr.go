@@ -94,8 +94,9 @@ func (s *Server) handleScanLibrary(w http.ResponseWriter, r *http.Request) {
 // POST /api/scan
 func (s *Server) handleScanAll(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		Force     bool   `json:"force"`
-		LibraryID string `json:"library_id"`
+		Force      bool     `json:"force"`
+		LibraryID  string   `json:"library_id"`
+		LibraryIDs []string `json:"library_ids"`
 	}
 	if err := readJSON(r, &in); err != nil && !errors.Is(err, io.EOF) {
 		writeErr(w, http.StatusBadRequest, err.Error())
@@ -124,9 +125,20 @@ func (s *Server) handleScanAll(w http.ResponseWriter, r *http.Request) {
 		s.syncMu.Unlock()
 	}()
 	cfg := s.st.Config()
+	// 传了 library_ids 时只生成这些媒体库（不要求启用，供网盘按目录批量生成使用）；否则生成全部已启用的媒体库。
+	only := make(map[string]bool, len(in.LibraryIDs))
+	for _, id := range in.LibraryIDs {
+		if id != "" {
+			only[id] = true
+		}
+	}
 	results := make([]scanResult, 0, len(cfg.Libraries))
 	for _, lib := range cfg.Libraries {
-		if !lib.Enabled {
+		if len(only) > 0 {
+			if !only[lib.ID] {
+				continue
+			}
+		} else if !lib.Enabled {
 			continue
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Minute)

@@ -586,6 +586,21 @@ func TestFullFlow(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(newDir, "电视剧", "庆余年", "01.strm")); err != nil {
 		t.Fatalf("strm not generated in new dir: %v", err)
 	}
+	// 只生成指定 library_ids 的媒体库
+	code, res, _ = e.do("POST", "/api/scan", map[string]any{"library_ids": []string{libID}}, nil)
+	if code != 200 {
+		t.Fatalf("scan by ids = %d %v", code, res)
+	}
+	if rs, _ := res["results"].([]any); len(rs) != 1 {
+		t.Fatalf("scan by ids results = %v", res)
+	}
+	code, res, _ = e.do("POST", "/api/scan", map[string]any{"library_ids": []string{"no-such-id"}}, nil)
+	if code != 200 {
+		t.Fatalf("scan unknown ids = %d %v", code, res)
+	}
+	if rs, _ := res["results"].([]any); len(rs) != 0 {
+		t.Fatalf("scan unknown ids results = %v", res)
+	}
 
 	// 18. 夸克 Cookie 失效时给出明确提示
 	e.mock.mu.Lock()

@@ -74,7 +74,7 @@ func SyncLibrary(ctx context.Context, lister Lister, st *store.Store, lib store.
 
 	for len(queue) > 0 {
 		if err := ctx.Err(); err != nil {
-			sum.Error = "扫描已取消: " + err.Error()
+			sum.Error = "生成已取消: " + err.Error()
 			return sum
 		}
 		j := queue[0]
@@ -178,7 +178,7 @@ func SyncLibrary(ctx context.Context, lister Lister, st *store.Store, lib store.
 	if len(stale) > 0 {
 		// 批量删除熔断：一次删太多（>20 个且超过旧清单 30%）时拒绝，除非强制
 		if !force && len(stale) > 20 && len(stale)*10 > len(oldManifest)*3 {
-			warnings = append(warnings, fmt.Sprintf("检测到 %d/%d 个文件将消失，已触发批量删除保护，本次未清理（确认无误后可强制扫描）", len(stale), len(oldManifest)))
+			warnings = append(warnings, fmt.Sprintf("检测到 %d/%d 个文件将消失，已触发批量删除保护，本次未清理（确认无误后可强制生成）", len(stale), len(oldManifest)))
 			for _, rel := range stale {
 				if ent, ok := oldManifest[rel]; ok {
 					newManifest[rel] = ent

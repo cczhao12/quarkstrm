@@ -264,14 +264,14 @@ function pageOverview() {
     h.push('<div class="card mt16"><div class="card-title"><h2>三步开始使用</h2><span class="hint">跟着做就行</span></div>');
     h.push(stepItem('1', '登录夸克网盘', '在「设置」粘贴浏览器 Cookie，或试试扫码登录。', step1, step1 ? '已完成' : '<button class="btn primary sm" data-action="nav" data-id="settings">去设置</button>'));
     h.push(stepItem('2', '添加媒体库', '在「网盘」里进入你的影视文件夹，点「设为媒体库」。', step2, step2 ? '已完成' : '<button class="btn ghost sm" data-action="nav" data-id="files">去网盘</button>'));
-    h.push(stepItem('3', '生成 STRM 并接入 Jellyfin', '回到「媒体库」点扫描，生成 .strm 文件。', step3, step3 ? '已完成' : '<button class="btn ghost sm" data-action="nav" data-id="libraries">去媒体库</button>'));
+    h.push(stepItem('3', '生成 STRM 并接入 Jellyfin', '回到「媒体库」点「生成STRM」，生成 .strm 文件。', step3, step3 ? '已完成' : '<button class="btn ghost sm" data-action="nav" data-id="libraries">去媒体库</button>'));
     h.push('</div>');
   }
 
   // Jellyfin 提示
   h.push('<div class="card mt16"><div class="card-title"><h2>接入 Jellyfin</h2><span class="hint">一次性配置</span></div>' +
     '<div class="kv"><span class="k">STRM 目录</span><code class="grow">' + esc(c.strm_dir || '') + '</code></div>' +
-    '<p class="hint mt8">在 Jellyfin 后台「媒体库 → 添加媒体库」：内容类型选「电影」或「剧集」，文件夹选上面 STRM 目录中对应的子文件夹（如 <code>strm/电视剧</code>），保存后让 Jellyfin 扫描即可。Jellyfin 服务器需要能访问到基础地址 <code>' + esc(c.public_base_url || '（首次扫描时自动确定）') + '</code>。</p>' +
+    '<p class="hint mt8">在 Jellyfin 后台「媒体库 → 添加媒体库」：内容类型选「电影」或「剧集」，文件夹选上面 STRM 目录中对应的子文件夹（如 <code>strm/电视剧</code>），保存后让 Jellyfin 扫描即可。Jellyfin 服务器需要能访问到基础地址 <code>' + esc(c.public_base_url || '（首次生成时自动确定）') + '</code>。</p>' +
     '<div class="row mt12"><button class="btn ghost sm" data-action="copy-strm-dir">' + icon('link') + '复制 STRM 目录</button>' +
     (c.public_base_url ? '<span class="pill">' + esc(c.public_base_url) + '</span>' : '') + '</div></div>');
 
@@ -324,7 +324,7 @@ function libActionsHtml(lib, s, syncing) {
   var dis = syncing ? ' disabled' : '';
   var h = [];
   h.push('<button class="btn ghost sm' + (lib.pinned ? ' pinned-on' : '') + '" data-action="pin-lib" data-id="' + esc(lib.id) + '" title="' + (lib.pinned ? '取消置顶' : '置顶到最前') + '">' + icon('pin') + (lib.pinned ? '取消置顶' : '置顶') + '</button>');
-  h.push('<button class="btn primary sm" data-action="scan-lib" data-id="' + esc(lib.id) + '"' + dis + '>' + icon('refresh') + '扫描</button>');
+  h.push('<button class="btn primary sm" data-action="scan-lib" data-id="' + esc(lib.id) + '"' + dis + '>' + icon('refresh') + '生成STRM</button>');
   if (s && s.warning && s.warning.indexOf('批量删除保护') >= 0) {
     h.push('<button class="btn danger sm" data-action="scan-lib-force" data-id="' + esc(lib.id) + '"' + dis + ' title="确认网盘里确实少了这些文件后，清理多余的 .strm">' + icon('trash') + '强制清理</button>');
   }
@@ -334,7 +334,7 @@ function libActionsHtml(lib, s, syncing) {
   return h.join('');
 }
 function libScanBadges(s) {
-  if (!s) return '<span class="badge muted">尚未扫描</span>';
+  if (!s) return '<span class="badge muted">尚未生成</span>';
   if (s.error) return '<span class="badge danger">失败：' + esc(s.error) + '</span>';
   var h = '<span class="badge ok">新增 ' + (s.added || 0) + '</span><span class="badge info">更新 ' + (s.updated || 0) + '</span><span class="badge muted">未变 ' + (s.unchanged || 0) + '</span>';
   if (s.removed) h += '<span class="badge warn">清理 ' + s.removed + '</span>';
@@ -346,10 +346,10 @@ function pageLibraries() {
   var libs = c.libraries || [];
   var compact = libsCompactPref();
   var h = [];
-  h.push('<div class="page-head"><div><h1>媒体库</h1><p class="sub">每个媒体库对应夸克里的一个文件夹，扫描后把视频生成 .strm 到本地目录。</p></div>' +
+  h.push('<div class="page-head"><div><h1>媒体库</h1><p class="sub">每个媒体库对应夸克里的一个文件夹，点「生成STRM」把视频生成 .strm 到本地目录。</p></div>' +
     '<div class="head-actions">' +
       '<button class="btn ghost" data-action="toggle-lib-layout" title="切换紧凑 / 详细布局">' + icon('list') + (compact ? '详细布局' : '紧凑布局') + '</button>' +
-      '<button class="btn ghost" data-action="scan-all"' + (c.syncing ? ' disabled' : '') + '>' + (c.syncing ? '<span class="spin"></span>扫描中…' : icon('refresh') + '扫描全部') + '</button>' +
+      '<button class="btn ghost" data-action="scan-all"' + (c.syncing ? ' disabled' : '') + '>' + (c.syncing ? '<span class="spin"></span>生成中…' : icon('refresh') + '全部生成STRM') + '</button>' +
       '<button class="btn primary" data-action="open-picker">' + icon('plus') + '添加媒体库</button>' +
     '</div></div>');
   if (!libs.length) {
@@ -367,7 +367,7 @@ function pageLibraries() {
         (lib.pinned ? '<span class="lib-pin on" title="已置顶">' + icon('pin') + '</span>' : '') +
         '<span class="lib-name">' + esc(lib.name) + '</span>' +
         (lib.enabled ? '' : '<span class="badge muted">已停用</span>') +
-        '<span class="lib-time">' + (s ? '扫描 ' + fmtTime(s.at) : '尚未扫描') + '</span>' +
+        '<span class="lib-time">' + (s ? '生成 ' + fmtTime(s.at) : '尚未生成') + '</span>' +
         libScanBadges(s) + '</div>');
       h.push('<div class="lib-sub"><span class="pill">' + icon('folder') + '夸克 ' + esc(lib.remote_path || ('fid:' + lib.remote_fid)) + '</span><span class="pill">本地 ' + esc(lib.local_subdir) + '</span><span class="pill">' + (lib.file_count || 0) + ' 个视频</span></div>');
       h.push('</div><div class="lib-actions">' + libActionsHtml(lib, s, c.syncing) + '</div></div>');
@@ -381,19 +381,19 @@ function pageLibraries() {
     h.push('<div class="card mt16' + (lib.pinned ? ' lib-pinned' : '') + '"><div class="lib"><div class="lib-main">');
     h.push('<div class="lib-name">' + (lib.pinned ? '<span class="lib-pin on" title="已置顶">' + icon('pin') + '</span>' : '') + esc(lib.name) + (lib.enabled ? '' : ' <span class="badge muted">已停用</span>') + '</div>');
     h.push('<div class="lib-meta"><span class="pill">' + icon('folder') + '夸克 ' + esc(lib.remote_path || ('fid:' + lib.remote_fid)) + '</span><span class="pill">本地 ' + esc(lib.local_subdir) + '</span><span class="pill">' + (lib.file_count || 0) + ' 个视频已生成</span></div>');
-    h.push('<div class="lib-scan">' + (s ? '<span>上次扫描 ' + fmtTime(s.at) + '</span>' + libScanBadges(s) : '尚未扫描过') + '</div>');
+    h.push('<div class="lib-scan">' + (s ? '<span>上次生成 ' + fmtTime(s.at) + '</span>' + libScanBadges(s) : '尚未生成过') + '</div>');
     h.push('</div><div class="lib-actions">' + libActionsHtml(lib, s, c.syncing) + '</div></div></div>');
   });
   return h.join('');
 }
 
 function scanOne(id, btn, force) {
-  if (btn) { btn.disabled = true; btn.innerHTML = '<span class="spin"></span>' + (force ? '清理中…' : '扫描中…'); }
+  if (btn) { btn.disabled = true; btn.innerHTML = '<span class="spin"></span>' + (force ? '清理中…' : '生成中…'); }
   state.config.syncing = true;
   api('POST', '/api/libraries/' + encodeURIComponent(id) + '/scan', { force: !!force }).then(function (res) {
     var s = res.summary || {};
-    if (s.error) toast('扫描失败：' + s.error, 'err');
-    else toast('「' + res.name + '」扫描完成：新增 ' + (s.added || 0) + '，更新 ' + (s.updated || 0) + '，清理 ' + (s.removed || 0) + (s.warning ? '（有提醒）' : ''), s.warning ? 'warn' : 'ok');
+    if (s.error) toast('生成失败：' + s.error, 'err');
+    else toast('「' + res.name + '」生成完成：新增 ' + (s.added || 0) + '，更新 ' + (s.updated || 0) + '，清理 ' + (s.removed || 0) + (s.warning ? '（有提醒）' : ''), s.warning ? 'warn' : 'ok');
     if (s.warning && !s.error) toast(s.warning, 'warn');
   }).catch(function (err) {
     toast(err.message, 'err');
@@ -409,7 +409,7 @@ function scanAll() {
     if (!rs.length) { toast('没有启用的媒体库', 'warn'); return; }
     var added = 0, removed = 0, errs = 0;
     rs.forEach(function (r) { var s = r.summary || {}; added += s.added || 0; removed += s.removed || 0; if (s.error) errs++; });
-    toast('全部扫描完成：共新增 ' + added + '，清理 ' + removed + (errs ? '，' + errs + ' 个媒体库失败' : ''), errs ? 'warn' : 'ok');
+    toast('全部生成完成：共新增 ' + added + '，清理 ' + removed + (errs ? '，' + errs + ' 个媒体库失败' : ''), errs ? 'warn' : 'ok');
   }).catch(function (err) {
     toast(err.message, 'err');
   }).then(function () {
@@ -443,9 +443,9 @@ function openEditLib(id) {
     '<div class="modal-head"><h3>编辑媒体库</h3><button class="x-btn" data-action="modal-close">' + icon('x') + '</button></div>' +
     '<div class="modal-body">' +
       '<div class="field"><label>显示名称</label><input class="input" id="el-name" value="' + esc(lib.name) + '"></div>' +
-      '<div class="field mt12"><label>本地子目录名</label><input class="input" id="el-sub" value="' + esc(lib.local_subdir) + '"><div class="hint">STRM 会生成到 本地目录/子目录名 下。修改后重新扫描，旧的 .strm 会被安全清理。</div></div>' +
+      '<div class="field mt12"><label>本地子目录名</label><input class="input" id="el-sub" value="' + esc(lib.local_subdir) + '"><div class="hint">STRM 会生成到 本地目录/子目录名 下。修改后重新生成，旧的 .strm 会被安全清理。</div></div>' +
       '<label class="row mt12" style="cursor:pointer"><input type="checkbox" id="el-pinned"' + (lib.pinned ? ' checked' : '') + '><span>置顶显示（排在媒体库列表最前）</span></label>' +
-      '<label class="row mt12" style="cursor:pointer"><input type="checkbox" id="el-enabled"' + (lib.enabled ? ' checked' : '') + '><span>启用自动扫描</span></label>' +
+      '<label class="row mt12" style="cursor:pointer"><input type="checkbox" id="el-enabled"' + (lib.enabled ? ' checked' : '') + '><span>启用定时生成</span></label>' +
     '</div>' +
     '<div class="modal-foot"><button class="btn ghost" data-action="modal-close">取消</button><button class="btn primary" data-action="edit-lib-save" data-id="' + esc(id) + '">保存</button></div>' +
   '</div></div>';
@@ -505,7 +505,7 @@ function pickerChoose() {
   api('POST', '/api/libraries', { fid: cur.fid, path: path, trail: trail }).then(function (lib) {
     closeModal();
     state.picker.open = false;
-    toast('已添加媒体库「' + lib.name + '」，去媒体库页面点「扫描」即可生成 STRM', 'ok');
+    toast('已添加媒体库「' + lib.name + '」，去媒体库页面点「生成STRM」即可生成 STRM', 'ok');
     location.hash = '#/libraries';
     reloadConfig();
   }).catch(function (err) {
@@ -562,6 +562,37 @@ function sortTh(label, key, fid) {
   var mark = active ? (st.dir === 'asc' ? '▲' : '▼') : '↕';
   return '<th class="sortable' + (active ? ' active' : '') + '" data-action="files-sort" data-key="' + key + '" data-fid="' + esc(fid) + '" title="点击切换升序 / 降序（仅对当前目录生效）">' + label + '<span class="sort-mark">' + mark + '</span></th>';
 }
+// currentDirLibraryIDs 返回当前网盘目录下已设为媒体库的子文件夹对应的媒体库 id。
+function currentDirLibraryIDs() {
+  var entries = (state.files && state.files.entries) || [];
+  var libs = (state.config && state.config.libraries) || [];
+  var ids = [];
+  libs.forEach(function (l) {
+    if (ids.indexOf(l.id) >= 0) return;
+    for (var i = 0; i < entries.length; i++) {
+      if (entries[i].dir && entries[i].fid === l.remote_fid) { ids.push(l.id); return; }
+    }
+  });
+  return ids;
+}
+// 生成当前目录下所有已设为媒体库的子文件夹的 STRM（例如 TVs / Movies 这一级）。
+function genStrmCurrentDir() {
+  var ids = currentDirLibraryIDs();
+  if (!ids.length) { toast('当前目录下没有已设为媒体库的文件夹', 'warn'); return; }
+  state.config.syncing = true;
+  renderApp();
+  api('POST', '/api/scan', { force: false, library_ids: ids }).then(function (res) {
+    var rs = res.results || [];
+    if (!rs.length) { toast('没有可生成的媒体库', 'warn'); return; }
+    var added = 0, updated = 0, removed = 0, errs = 0;
+    rs.forEach(function (r) { var s = r.summary || {}; added += s.added || 0; updated += s.updated || 0; removed += s.removed || 0; if (s.error) errs++; });
+    toast('生成STRM完成：共 ' + rs.length + ' 个媒体库，新增 ' + added + '，更新 ' + updated + '，清理 ' + removed + (errs ? '，' + errs + ' 个媒体库失败' : ''), errs ? 'warn' : 'ok');
+  }).catch(function (err) {
+    toast(err.message, 'err');
+  }).then(function () {
+    return reloadConfig();
+  });
+}
 function pageFiles() {
   var f = state.files;
   var cur = f.stack[f.stack.length - 1];
@@ -572,14 +603,18 @@ function pageFiles() {
   var renameOpen = !!(f.renameOpen && state.rename.fid);
   // 只有当前目录里直接放着视频文件时才显示「智能重命名」（仅包含子文件夹的目录不显示）
   var hasDirectVideo = (f.entries || []).some(function (e) { return !e.dir && e.is_video; });
+  // 当前目录下有已设为媒体库的子文件夹（电视剧/电影名称文件夹所在这一级）时显示「生成STRM」
+  var childLibCount = currentDirLibraryIDs().length;
+  var syncingNow = !!(state.config && state.config.syncing);
   var allChecked = list.length > 0 && list.every(function (e) { return sel[e.fid] !== undefined; });
   var h = [];
-  h.push('<div class="page-head"><div><h1>夸克网盘</h1><p class="sub">进入放有剧集视频的文件夹后，右上角会出现「智能重命名」；勾选后可批量删除，右键有更多操作。</p></div>' +
+  h.push('<div class="page-head"><div><h1>夸克网盘</h1><p class="sub">进入放有剧集视频的文件夹后，右上角会出现「智能重命名」；目录下有已设为媒体库的文件夹时会出现「生成STRM」；勾选后可批量删除，右键有更多操作。</p></div>' +
     '<div class="head-actions"><button class="btn ghost" data-action="files-refresh">' + icon('refresh') + '刷新</button></div></div>');
   h.push('<div class="card files-card">');
   h.push('<div class="row between" style="margin-bottom:8px"><div class="crumb">' + f.stack.map(function (t, i) {
     return (i ? '<span class="sep">/</span>' : '') + '<button class="' + (i === f.stack.length - 1 ? 'cur' : '') + '" data-action="files-crumb" data-idx="' + i + '">' + esc(t.name) + '</button>';
   }).join('') + '</div><div class="row">' +
+    (!renameOpen && childLibCount ? '<button class="btn primary sm" data-action="files-gen-strm" title="为当前目录下 ' + childLibCount + ' 个已设为媒体库的文件夹生成 STRM"' + (syncingNow ? ' disabled' : '') + '>' + (syncingNow ? '<span class="spin"></span>生成中…' : icon('refresh') + '生成STRM') + '</button>' : '') +
     (!renameOpen && hasDirectVideo ? '<button class="btn primary sm" data-action="rename-open">' + icon('wand') + '智能重命名</button>' : '') +
     (!renameOpen && selCount ? '<span class="hint">已选 ' + selCount + ' 项</span><button class="btn danger sm" data-action="files-delete-selected">' + icon('trash') + '删除所选（' + selCount + '）</button>' : '') +
     '</div></div>');
@@ -646,7 +681,7 @@ function openRenamePrompt(fid, oldName, isDir, isVideo) {
         '<div class="field"><label>当前名称</label><div class="muted" style="word-break:break-all">' + esc(oldName) + '</div></div>' +
         '<div class="field mt12"><label>新名称</label><input class="input" id="fr-name" value="' + esc(oldName) + '" autocomplete="off"></div>' +
         (isVideo ? '<div class="hint mt8">视频文件请保留扩展名（如 .mp4 / .mkv），否则媒体库和 Jellyfin 无法识别。</div>' : '') +
-        '<div class="hint mt8">改名会直接作用于夸克网盘。媒体库里的内容改名后，下次扫描会按新名称更新 STRM，播放不受影响。</div>' +
+        '<div class="hint mt8">改名会直接作用于夸克网盘。媒体库里的内容改名后，下次生成会按新名称更新 STRM，播放不受影响。</div>' +
       '</div>' +
       '<div class="modal-foot"><button class="btn ghost" data-action="modal-close">取消</button><button class="btn primary" data-action="file-rename-save" data-fid="' + esc(fid) + '" data-old="' + esc(oldName) + '" data-dir="' + (isDir ? '1' : '0') + '" data-video="' + (isVideo ? '1' : '0') + '">保存</button></div>' +
     '</div></div>';
@@ -701,7 +736,7 @@ function openDeleteConfirm(items) {
   var names = items.slice(0, 5).map(function (x) { return (x.dir ? '[文件夹] ' : '') + x.name; }).join('、') + (n > 5 ? ' 等' : '');
   openConfirm({
     title: '删除确认',
-    message: '确定删除以下 ' + n + ' 项吗？' + names + '。删除后进入夸克回收站（可在夸克 App 中恢复）；媒体库里的内容被删后，后台会自动重新扫描并清理对应的 .strm。',
+    message: '确定删除以下 ' + n + ' 项吗？' + names + '。删除后进入夸克回收站（可在夸克 App 中恢复）；媒体库里的内容被删后，后台会自动重新生成并清理对应的 .strm。',
     okText: '删除 ' + n + ' 项',
     danger: true,
     onOk: function () { doFilesDelete(items.map(function (x) { return x.fid; })); }
@@ -993,13 +1028,13 @@ function pageSettings() {
 
   // 播放设置
   h.push('<div class="card mt16"><div class="card-title"><h2>播放与同步</h2><span class="hint">写入 .strm 的规则</span></div>');
-  h.push('<div class="field"><label>基础地址（写入 .strm 的访问地址）</label><input class="input" id="set-base" value="' + esc(s.base) + '" placeholder="http://192.168.1.10:28090"><div class="hint">必须是 Jellyfin 服务器能访问到的 QuarkStrm 地址（本机 NAS 的局域网 IP + 端口）。留空时会在首次扫描时按你当前访问的地址自动填写。</div></div>');
-  h.push('<div class="field mt16"><label>STRM 输出目录</label><input class="input" id="set-strm" value="' + esc(s.strmDir) + '" placeholder="/vol1/1000/media/strm"><div class="hint">生成 .strm 文件的目录，需填写 QuarkStrm 进程（或容器）内可写的<b>绝对路径</b>。直接在 NAS 上运行二进制时填 NAS 路径即可；Docker 部署时，先在 compose 里把 NAS 目录挂载进容器（如 <code>/vol1/1000/media/strm:/media/strm</code>），这里填容器内路径（如 <code>/media/strm</code>），并让 Jellyfin 指向 NAS 上同一个目录。修改后请到「媒体库」重新扫描（旧目录里已生成的文件需手动清理）。</div></div>');
+  h.push('<div class="field"><label>基础地址（写入 .strm 的访问地址）</label><input class="input" id="set-base" value="' + esc(s.base) + '" placeholder="http://192.168.1.10:28090"><div class="hint">必须是 Jellyfin 服务器能访问到的 QuarkStrm 地址（本机 NAS 的局域网 IP + 端口）。留空时会在首次生成时按你当前访问的地址自动填写。</div></div>');
+  h.push('<div class="field mt16"><label>STRM 输出目录</label><input class="input" id="set-strm" value="' + esc(s.strmDir) + '" placeholder="/vol1/1000/media/strm"><div class="hint">生成 .strm 文件的目录，需填写 QuarkStrm 进程（或容器）内可写的<b>绝对路径</b>。直接在 NAS 上运行二进制时填 NAS 路径即可；Docker 部署时，先在 compose 里把 NAS 目录挂载进容器（如 <code>/vol1/1000/media/strm:/media/strm</code>），这里填容器内路径（如 <code>/media/strm</code>），并让 Jellyfin 指向 NAS 上同一个目录。修改后请到「媒体库」重新生成（旧目录里已生成的文件需手动清理）。</div></div>');
   h.push('<div class="field mt16"><label>播放方式</label><div class="radio-cards">' +
     '<label class="radio-card ' + (s.play_mode === 'proxy' ? 'on' : '') + '"><input type="radio" name="play_mode" value="proxy"' + (s.play_mode === 'proxy' ? ' checked' : '') + '><div><div class="t">服务端代理（推荐）</div><div class="d">QuarkStrm 从夸克取流再转发给 Jellyfin。不需要 VIP，兼容性最好；流量经过本机上下行；已内置分块新连接加速，无 VIP 实测可达 10MB/s 以上。</div></div></label>' +
     '<label class="radio-card ' + (s.play_mode === 'redirect' ? 'on' : '') + '"><input type="radio" name="play_mode" value="redirect"' + (s.play_mode === 'redirect' ? ' checked' : '') + '><div><div class="t">302 直连</div><div class="d">服务端 302 重定向到夸克 CDN，由播放器直接取流，不占本机带宽。适合有夸克 SVIP、且播放器能跟随直链的客户端；若夸克 CDN 校验 Cookie/UA，可能 403，此时请用代理模式。</div></div></label>' +
     '</div></div>');
-  h.push('<div class="field mt16" style="max-width:260px"><label>自动扫描间隔（分钟，0 为关闭）</label><input class="input" id="set-interval" type="number" min="0" max="1440" value="' + esc(s.interval) + '"><div class="hint">后台每隔这么久自动重新扫描已启用的媒体库：发现夸克里新增/删除的视频并更新本地 .strm（只读取网盘目录，不会修改或删除夸克里的文件）。填 0 关闭自动扫描，仍可随时手动点「扫描」。</div></div>');
+  h.push('<div class="field mt16" style="max-width:260px"><label>自动生成间隔（分钟，0 为关闭）</label><input class="input" id="set-interval" type="number" min="0" max="1440" value="' + esc(s.interval) + '"><div class="hint">后台每隔这么久自动重新生成已启用的媒体库：发现夸克里新增/删除的视频并更新本地 .strm（只读取网盘目录，不会修改或删除夸克里的文件）。填 0 关闭自动生成，仍可随时手动点「生成STRM」。</div></div>');
   h.push('<div class="row mt16"><button class="btn primary" id="save-settings-btn" data-action="save-settings">保存设置</button></div>');
   h.push('</div>');
 
@@ -1046,7 +1081,7 @@ function saveSettings() {
   api('PUT', '/api/config', payload).then(function (cfg) {
     state.config = cfg;
     syncSettingsFromConfig();
-    if (dirChanged) toast('设置已保存。STRM 输出目录已更换，请到「媒体库」点「扫描」在新目录重新生成', 'ok');
+    if (dirChanged) toast('设置已保存。STRM 输出目录已更换，请到「媒体库」点「生成STRM」在新目录重新生成', 'ok');
     else toast('设置已保存', 'ok');
     renderApp();
   }).catch(function (err) {
@@ -1243,7 +1278,7 @@ function handleAction(a, id, el, ev) {
       };
       api('PUT', '/api/libraries/' + encodeURIComponent(id), payload).then(function () {
         closeModal();
-        toast('媒体库已更新；如修改了本地子目录，请重新扫描', 'ok');
+        toast('媒体库已更新；如修改了本地子目录，请重新生成', 'ok');
         reloadConfig();
       }).catch(function (err) { toast(err.message, 'err'); });
       break;
@@ -1280,6 +1315,9 @@ function handleAction(a, id, el, ev) {
       renderApp();
       break;
     }
+    case 'files-gen-strm':
+      genStrmCurrentDir();
+      break;
     case 'files-refresh':
       loadFiles(state.files.stack[state.files.stack.length - 1].fid);
       toast('正在刷新目录…');
@@ -1309,7 +1347,7 @@ function handleAction(a, id, el, ev) {
       var ltrail = stack2.slice(1).map(function (t) { return { fid: t.fid, name: t.name }; });
       ltrail.push({ fid: lfid, name: lname });
       api('POST', '/api/libraries', { fid: lfid, path: lpath, trail: ltrail }).then(function (lib2) {
-        toast('已添加媒体库「' + lib2.name + '」，去「媒体库」点扫描生成 STRM', 'ok');
+        toast('已添加媒体库「' + lib2.name + '」，去「媒体库」点「生成STRM」生成 STRM', 'ok');
         reloadConfig();
       }).catch(function (err) { toast(err.message, 'err'); });
       break;

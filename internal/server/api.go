@@ -130,7 +130,7 @@ func (s *Server) handlePutConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if in.ScanIntervalMin != nil && (*in.ScanIntervalMin < 0 || *in.ScanIntervalMin > 1440) {
-		writeErr(w, http.StatusBadRequest, "自动扫描间隔需在 0~1440 分钟之间")
+		writeErr(w, http.StatusBadRequest, "自动生成间隔需在 0~1440 分钟之间")
 		return
 	}
 
