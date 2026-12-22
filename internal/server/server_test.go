@@ -119,6 +119,7 @@ func newMockQ(t *testing.T) *mockQ {
 			spec := strings.TrimPrefix(rg, "bytes=")
 			parts := strings.SplitN(spec, "-", 2)
 			a, b := 0, len(payload)-1
+			hasEnd := false
 			if parts[0] == "" {
 				// 后缀范围 bytes=-N
 				n := atoi(parts[1])
@@ -130,24 +131,26 @@ func newMockQ(t *testing.T) *mockQ {
 				a = atoi(parts[0])
 				if len(parts) == 2 && parts[1] != "" {
 					b = atoi(parts[1])
-					// 模拟真实夸克 CDN（OSS）的行为：封闭范围的结束位置超过文件末尾时，
-					// 不按 RFC 截断到 EOF，而是忽略整个 Range 返回 200 整文件（从 0 开始）。
-					if b >= len(payload) {
-						w.Header().Set("Content-Length", itoa(len(payload)))
-						if r.Method == http.MethodGet {
-							_, _ = w.Write(payload)
-						}
-						return
-					}
+					hasEnd = true
 				}
 			}
-			if b >= len(payload) {
-				b = len(payload) - 1
-			}
-			if a >= len(payload) || b < a {
+			if a >= len(payload) || (hasEnd && b < a) {
+				// 起点越界（含封闭范围起点已超出文件）→ 416，与真实夸克 CDN 一致
 				w.Header().Set("Content-Range", "bytes */"+itoa(len(payload)))
 				w.WriteHeader(http.StatusRequestedRangeNotSatisfiable)
 				return
+			}
+			if hasEnd && b >= len(payload) {
+				// 模拟真实夸克 CDN（OSS）的行为：起点有效但封闭范围的结束位置超过文件末尾时，
+				// 不按 RFC 截断到 EOF，而是忽略整个 Range 返回 200 整文件（从 0 开始）。
+				w.Header().Set("Content-Length", itoa(len(payload)))
+				if r.Method == http.MethodGet {
+					_, _ = w.Write(payload)
+				}
+				return
+			}
+			if b >= len(payload) {
+				b = len(payload) - 1
 			}
 			m.mu.Lock()
 			hook := m.cdnHook
@@ -725,8 +728,7 @@ func TestProxyChunkRetriesAndResume(t *testing.T) {
 		mu.Unlock()
 		switch {
 		case a == 0 && n <= 2:
-			// 首个请求是开放式范围 bytes=0-（拿到总大小前不能封死块尾），连续两次 503：
-			// 应在写出响应头之前重试成功
+			// 探测总大小的 bytes=0-0 与首块 bytes=0-5 各连续两次 503：都应在写出响应头之前重试成功
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return true
 		case a == 6 && n == 1:
@@ -777,8 +779,11 @@ func TestProxyChunkRetriesAndResume(t *testing.T) {
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	if attempts["0-19"] != 3 {
-		t.Fatalf("first chunk attempts = %d, want 3", attempts["0-19"])
+	if attempts["0-0"] != 3 {
+		t.Fatalf("size probe attempts = %d, want 3", attempts["0-0"])
+	}
+	if attempts["0-5"] != 3 {
+		t.Fatalf("first chunk attempts = %d, want 3", attempts["0-5"])
 	}
 	if attempts["6-11"] != 2 {
 		t.Fatalf("second chunk attempts = %d, want 2", attempts["6-11"])
@@ -792,10 +797,10 @@ func TestProxyChunkRetriesAndResume(t *testing.T) {
 }
 
 // TestProxyOpenEndedRangeNearEOF 回归《多喜一家人》S01E02 无法播放的问题：
-// VLC 拖动/定位到文件末尾附近（如 moov 在末尾）时会发开放式 Range（bytes=start-），
-// 而夸克 CDN 对“封闭块尾越过文件末尾”的请求会忽略 Range 返回 200 整文件。
-// 修复前代理会拿 bytes=start-(start+16MB-1) 去请求，必然越过 EOF 得到 200，随后重试 5 次全部失败，
-// 客户端收不到数据，VLC 表现为进度条闪一下就没反应。
+// VLC 定位到文件末尾附近（如 moov 在末尾）时会发开放式 Range（bytes=start-），
+// 而夸克 CDN 对“封闭块尾越过文件末尾”的请求会忽略 Range 返回 200 整文件（旧实现因此失败），
+// 对开放式 Range 又限速到 ~100KB/s（v0.1.13 因此非常卡）。代理必须先发 1 字节封闭范围探测总大小，
+// 后续所有块都用严格夹在文件内的封闭范围拉取。
 func TestProxyOpenEndedRangeNearEOF(t *testing.T) {
 	oldChunk := streamChunkSize
 	streamChunkSize = 6 // mock 文件 20 字节
@@ -804,6 +809,17 @@ func TestProxyOpenEndedRangeNearEOF(t *testing.T) {
 	if code, _, _ := e.do("POST", "/api/account/cookie", map[string]any{"cookie": "__pus=good"}, nil); code != 200 {
 		t.Fatalf("save cookie failed: %d", code)
 	}
+	var mu sync.Mutex
+	var sentRanges []string
+	e.mock.mu.Lock()
+	e.mock.cdnHook = func(w http.ResponseWriter, r *http.Request, a, b int) bool {
+		mu.Lock()
+		sentRanges = append(sentRanges, r.Header.Get("Range"))
+		mu.Unlock()
+		return false
+	}
+	e.mock.mu.Unlock()
+
 	url := e.app.streamURL(e.baseURL, "f1", "多喜一家人.S01E02.mp4")
 
 	// 1. 末尾附近开放式请求 bytes=18-：只剩 2 字节，16MB 块尾必然越过 EOF
@@ -843,5 +859,20 @@ func TestProxyOpenEndedRangeNearEOF(t *testing.T) {
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusPartialContent || string(body) != "6789abcdefghij" || resp.Header.Get("Content-Range") != "bytes 6-19/20" {
 		t.Fatalf("mid status=%d body=%q CR=%q", resp.StatusCode, body, resp.Header.Get("Content-Range"))
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	probes := map[string]bool{}
+	for _, rg := range sentRanges {
+		if strings.HasSuffix(rg, "-") {
+			t.Fatalf("代理不应向夸克发开放式 Range（会被限速到 ~100KB/s）: %q", rg)
+		}
+		if rg == "bytes=18-18" || rg == "bytes=14-14" || rg == "bytes=6-6" {
+			probes[rg] = true
+		}
+	}
+	if len(probes) != 3 {
+		t.Fatalf("应先用 1 字节封闭范围探测总大小，实际请求: %v", sentRanges)
 	}
 }

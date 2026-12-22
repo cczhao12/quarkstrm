@@ -222,25 +222,84 @@ func sleepCtx(ctx context.Context, d time.Duration) error {
 	}
 }
 
-// openRangeChunk 用一条新连接从夸克 CDN 打开 [pos, pos+chunk-1] 这一块（不超过 end）。
+// parseUnsatisfiedRangeTotal 从 416 响应的 "bytes */12345" 解析总大小。
+func parseUnsatisfiedRangeTotal(cr string) (int64, bool) {
+	cr = strings.TrimSpace(cr)
+	if !strings.HasPrefix(cr, "bytes */") {
+		return 0, false
+	}
+	total, err := strconv.ParseInt(strings.TrimSpace(strings.TrimPrefix(cr, "bytes */")), 10, 64)
+	if err != nil || total <= 0 {
+		return 0, false
+	}
+	return total, true
+}
+
+// probeTotal 用封闭范围 GET Range: bytes=pos-pos（只取 1 字节）获取文件总大小。
+// 不能用开放式 Range bytes=pos- 代替：夸克 CDN 会把开放式请求当成整文件下载限速到 ~100KB/s
+// （实测 0.1MB/s，而封闭范围 ~10MB/s），首块就会卡住；1 字节封闭范围很快返回 206，
+// Content-Range 末尾带总大小。pos 越界时上游返回 416（Content-Range: bytes */total），同样能拿到总大小。
+func (s *Server) probeTotal(ctx context.Context, fid string, link linkEntry, pos int64) (int64, linkEntry, error) {
+	var lastErr error
+	for attempt := 0; attempt < chunkOpenAttempts; attempt++ {
+		if attempt > 0 {
+			if err := sleepCtx(ctx, chunkRetryDelay(attempt)); err != nil {
+				return 0, link, err
+			}
+		}
+		hdr := http.Header{"Range": {fmt.Sprintf("bytes=%d-%d", pos, pos)}}
+		resp, err := s.Quark().DoCDNFresh(ctx, http.MethodGet, link.URL, hdr, link.Cookie)
+		var total int64
+		var ok bool
+		if err == nil {
+			switch resp.StatusCode {
+			case http.StatusPartialContent:
+				if st, sok := parseContentRangeStart(resp.Header.Get("Content-Range")); sok && st == pos {
+					total, ok = parseContentRangeTotal(resp.Header.Get("Content-Range"))
+				}
+			case http.StatusRequestedRangeNotSatisfiable:
+				total, ok = parseUnsatisfiedRangeTotal(resp.Header.Get("Content-Range"))
+			default:
+				lastErr = fmt.Errorf("夸克 CDN 返回异常状态 %d", resp.StatusCode)
+			}
+			resp.Body.Close()
+			if ok && total > 0 {
+				return total, link, nil
+			}
+			if lastErr == nil {
+				lastErr = errors.New("无法从夸克 CDN 响应解析文件总大小")
+			}
+		} else {
+			if ctx.Err() != nil {
+				return 0, link, ctx.Err()
+			}
+			lastErr = err
+		}
+		// 直链可能已过期或上游临时异常：丢弃缓存并换一条新直链再试
+		s.links.del(fid)
+		nl, ferr := s.fetchLink(ctx, fid, true)
+		if ferr != nil {
+			if ctx.Err() != nil {
+				return 0, link, ctx.Err()
+			}
+			lastErr = ferr
+			continue
+		}
+		link = nl
+	}
+	return 0, link, lastErr
+}
+
+// openRangeChunk 用一条新连接从夸克 CDN 拉取 [pos, pos+chunk-1] 这一块（不超过 end）。
+// end 必须是已知的文件末尾（或客户端请求的结束偏移，且不超过文件末尾）：夸克 CDN 对结束位置
+// 超过文件末尾的封闭 Range 会忽略 Range 返回 200 整文件，对开放式 Range（bytes=pos-）则限速到
+// ~100KB/s，所以这里只用严格夹在文件内的封闭 Range。
 // 网络错误、直链过期（401/403/410）、限流（429/5xx）或返回内容与请求范围不符时，
 // 会刷新直链并退避重试，避免偶发一次上游抖动就把正在播放的流截断。
 // 返回的 resp 一定是 206（起点与 pos 一致），或是 pos==0 时上游忽略 Range 返回的 200 整文件。
 func (s *Server) openRangeChunk(ctx context.Context, fid string, link linkEntry, pos, end int64) (*http.Response, linkEntry, error) {
-	hdr := http.Header{}
-	// 尚未知文件总大小时（end < 0）必须用开放式范围 bytes=pos-：
-	// 夸克 CDN 对“结束位置超过文件末尾”的封闭范围（如 bytes=pos-pos+16MB-1）不会按 RFC 截断，
-	// 而是忽略整个 Range 直接返回 200 整文件（从 0 开始）；若当成 206 处理会错位，当成失败则
-	// 导致 VLC 拖动到结尾附近（moov 在末尾）时无法起播。用开放式范围能稳定拿到 206 与总大小，
-	// 调用方读满一块（streamChunkSize）后关闭连接即可。
 	if end < 0 {
-		hdr.Set("Range", fmt.Sprintf("bytes=%d-", pos))
-	} else {
-		chunkEnd := pos + streamChunkSize - 1
-		if chunkEnd > end {
-			chunkEnd = end
-		}
-		hdr.Set("Range", fmt.Sprintf("bytes=%d-%d", pos, chunkEnd))
+		return nil, link, errors.New("openRangeChunk 需要已知的结束位置")
 	}
 	var lastErr error
 	for attempt := 0; attempt < chunkOpenAttempts; attempt++ {
@@ -249,6 +308,11 @@ func (s *Server) openRangeChunk(ctx context.Context, fid string, link linkEntry,
 				return nil, link, err
 			}
 		}
+		chunkEnd := pos + streamChunkSize - 1
+		if chunkEnd > end {
+			chunkEnd = end
+		}
+		hdr := http.Header{"Range": {fmt.Sprintf("bytes=%d-%d", pos, chunkEnd)}}
 		resp, err := s.Quark().DoCDNFresh(ctx, http.MethodGet, link.URL, hdr, link.Cookie)
 		if err != nil {
 			if ctx.Err() != nil {
@@ -433,52 +497,42 @@ func (s *Server) proxyChunked(w http.ResponseWriter, r *http.Request, fid, name 
 	if rg.hasRange {
 		start = rg.start
 	}
-	// 首次打开用开放式 Range（end=-1）：此时还不知道文件总大小，避免 16MB 块尾越过文件末尾被
-	// 夸克 CDN 返回 200 整文件；拿到 Content-Range 总大小后再把后续块严格夹在总大小以内。
-	cur, link, err := s.openRangeChunk(ctx, fid, link, start, -1)
+	// 先探测文件总大小（1 字节封闭 Range），再把首块和后续块都严格夹在 [start, end] 内用封闭
+	// Range 拉取：夸克 CDN 对开放式 Range（bytes=pos-）会当整文件下载限速到 ~100KB/s，
+	// 而对块尾越过文件末尾的封闭 Range 会忽略 Range 返回 200 整文件。
+	total, link, err := s.probeTotal(ctx, fid, link, start)
 	if err != nil {
 		log.Printf("代理拉流失败 fid=%s start=%d: %v", fid, start, err)
 		code, msg := quarkErr(err)
 		http.Error(w, msg, code)
 		return
 	}
-
-	// 非 206：上游忽略 Range 返回 200 整文件，或范围越界返回 416 等，原样透传
-	if cur.StatusCode != http.StatusPartialContent {
-		defer cur.Body.Close()
-		for _, k := range []string{"Content-Type", "Content-Length", "Content-Range", "Accept-Ranges", "ETag", "Last-Modified"} {
-			if v := cur.Header.Get(k); v != "" {
-				w.Header().Set(k, v)
-			}
-		}
-		if w.Header().Get("Content-Type") == "" {
-			w.Header().Set("Content-Type", mimeByExt(name))
-		}
-		w.Header().Set("Cache-Control", "no-store")
-		w.WriteHeader(cur.StatusCode)
-		if r.Method != http.MethodGet || cur.StatusCode != http.StatusOK {
-			return
-		}
-		defer s.recordPlay(fid, name, "服务端代理", r, cur.StatusCode)
-		buf := make([]byte, 64*1024)
-		_, _ = io.CopyBuffer(w, cur.Body, buf)
-		return
-	}
-
-	total, ok := parseContentRangeTotal(cur.Header.Get("Content-Range"))
-	if !ok || total <= 0 {
-		cur.Body.Close()
-		http.Error(w, "夸克 CDN 返回了无法解析的 Content-Range", http.StatusBadGateway)
+	if start >= total {
+		w.Header().Set("Content-Range", fmt.Sprintf("bytes */%d", total))
+		w.WriteHeader(http.StatusRequestedRangeNotSatisfiable)
 		return
 	}
 	end := total - 1
 	if rg.hasRange && rg.end >= 0 && rg.end < end {
 		end = rg.end
 	}
-	if start >= total || start > end {
+	cur, link, err := s.openRangeChunk(ctx, fid, link, start, end)
+	if err != nil {
+		log.Printf("代理拉流失败 fid=%s start=%d: %v", fid, start, err)
+		code, msg := quarkErr(err)
+		http.Error(w, msg, code)
+		return
+	}
+	if cur.StatusCode != http.StatusPartialContent {
+		st := cur.StatusCode
 		cur.Body.Close()
-		w.Header().Set("Content-Range", fmt.Sprintf("bytes */%d", total))
-		w.WriteHeader(http.StatusRequestedRangeNotSatisfiable)
+		log.Printf("代理拉流失败 fid=%s start=%d: 夸克 CDN 返回异常状态 %d", fid, start, st)
+		if st == http.StatusRequestedRangeNotSatisfiable {
+			w.Header().Set("Content-Range", fmt.Sprintf("bytes */%d", total))
+			w.WriteHeader(st)
+			return
+		}
+		http.Error(w, fmt.Sprintf("夸克 CDN 返回异常状态 %d", st), http.StatusBadGateway)
 		return
 	}
 
