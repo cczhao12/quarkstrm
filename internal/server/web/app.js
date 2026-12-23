@@ -158,7 +158,7 @@ function saveFileSorts() {
   try { localStorage.setItem('qs.files.sorts', JSON.stringify((state.files && state.files.sorts) || {})); } catch (e) {}
 }
 function defaultFiles() {
-  return { loaded: false, loading: false, error: '', entries: [], selected: {}, renameOpen: false, sorts: loadFileSorts(), level2: false, stack: [{ fid: '0', name: '夸克网盘' }] };
+  return { loaded: false, loading: false, error: '', entries: [], selected: {}, renameOpen: false, sorts: loadFileSorts(), level2: false, batchBusy: '', batchDone: 0, batchTotal: 0, stack: [{ fid: '0', name: '夸克网盘' }] };
 }
 var state = {
   status: null,
@@ -628,9 +628,9 @@ function ownerLibrary() {
 // - 该文件夹本身已是媒体库：整库生成；
 // - 它在某个祖先媒体库内（如 RY/电影/熊出没）：只生成该子目录的 STRM，合并进所属媒体库，其它子目录不动；
 // - 不在任何媒体库内：先自动设为媒体库再整库生成。
-function genStrmForFolder(fid, name, btn) {
-  if (btn) { btn.disabled = true; btn.innerHTML = '<span class="spin"></span>生成中…'; }
-  var owner = ownerLibrary();
+function genStrmForFolderRequest(fid, name, ctx) {
+  ctx = ctx || {};
+  var owner = ctx.hasOwnProperty('owner') ? ctx.owner : ownerLibrary();
   var libs = (state.config && state.config.libraries) || [];
   var existing = null;
   libs.forEach(function (l) { if (l.remote_fid === fid) existing = l; });
@@ -641,8 +641,8 @@ function genStrmForFolder(fid, name, btn) {
     var relParts = owner.rel.concat([name]);
     p = api('POST', '/api/scan', { force: false, library_id: owner.lib.id, sub_fid: fid, sub_name: relParts.join('/') });
   } else {
-    var path = filesPathOf(state.files.stack) + '/' + name;
-    var trail = state.files.stack.slice(1).map(function (t) { return { fid: t.fid, name: t.name }; });
+    var path = (ctx.dirPath || filesPathOf(state.files.stack)) + '/' + name;
+    var trail = (ctx.trail || state.files.stack.slice(1).map(function (t) { return { fid: t.fid, name: t.name }; })).slice();
     trail.push({ fid: fid, name: name });
     p = api('POST', '/api/libraries', { fid: fid, path: path, trail: trail }).then(function (lib) {
       return api('POST', '/api/libraries/' + encodeURIComponent(lib.id) + '/scan', { force: false });
@@ -657,7 +657,11 @@ function genStrmForFolder(fid, name, btn) {
       });
     });
   }
-  p.then(function (res) {
+  return p.then(function (res) { res.name = res.name || name; return res; });
+}
+function genStrmForFolder(fid, name, btn) {
+  if (btn) { btn.disabled = true; btn.innerHTML = '<span class="spin"></span>生成中…'; }
+  genStrmForFolderRequest(fid, name).then(function (res) {
     var s = res.summary || {};
     if (s.error) toast('生成失败：' + s.error, 'err');
     else toast('「' + (res.name || name) + '」生成完成：新增 ' + (s.added || 0) + '，更新 ' + (s.updated || 0) + '，清理 ' + (s.removed || 0) + (s.warning ? '（有提醒）' : ''), s.warning ? 'warn' : 'ok');
@@ -665,6 +669,48 @@ function genStrmForFolder(fid, name, btn) {
   }).catch(function (err) {
     toast(err.message, 'err');
   }).then(function () {
+    return reloadConfig();
+  });
+}
+// genStrmSelected 批量生成勾选文件夹的 STRM（仅二级目录页面可用）：逐个顺序执行，全部完成后刷新。
+function genStrmSelected() {
+  var f = state.files;
+  if (!f.level2 || f.batchBusy) return;
+  var items = Object.keys(f.selected || {}).map(function (k) { return f.selected[k]; }).filter(function (x) { return x.dir; });
+  if (!items.length) { toast('请先勾选要生成 STRM 的文件夹', 'warn'); return; }
+  f.batchBusy = 'gen';
+  f.batchDone = 0;
+  f.batchTotal = items.length;
+  // 先把当前目录上下文固定下来，批量过程中切换页面也不会影响剩余目录的归属判断
+  var snapStack = f.stack.map(function (t) { return { fid: t.fid, name: t.name }; });
+  var batchCtx = {
+    owner: ownerLibrary(),
+    dirPath: filesPathOf(snapStack),
+    trail: snapStack.slice(1).map(function (t) { return { fid: t.fid, name: t.name }; })
+  };
+  renderApp();
+  var okN = 0, failN = 0, added = 0, updated = 0, removed = 0, firstErr = '';
+  var chain = Promise.resolve();
+  items.forEach(function (it) {
+    chain = chain.then(function () {
+      return genStrmForFolderRequest(it.fid, it.name, batchCtx).then(function (res) {
+        var s = res.summary || {};
+        if (s.error) { failN++; if (!firstErr) firstErr = '「' + it.name + '」' + s.error; }
+        else { okN++; added += s.added || 0; updated += s.updated || 0; removed += s.removed || 0; }
+      }).catch(function (err) {
+        failN++;
+        if (!firstErr) firstErr = '「' + it.name + '」' + (err.message || err);
+      }).then(function () {
+        f.batchDone++;
+        renderApp();
+      });
+    });
+  });
+  chain.then(function () {
+    f.batchBusy = '';
+    if (!failN) toast('批量生成完成：' + okN + ' 个目录，新增 ' + added + '，更新 ' + updated + '，清理 ' + removed, 'ok');
+    else toast('批量生成结束：成功 ' + okN + ' 个，失败 ' + failN + ' 个' + (firstErr ? '（' + firstErr + '）' : ''), 'warn');
+    renderApp();
     return reloadConfig();
   });
 }
@@ -694,12 +740,47 @@ function scrapeForFolder(fid, name, btn) {
     if (btn && document.body.contains(btn)) { btn.disabled = false; btn.innerHTML = icon('scrape') + '刮削'; }
   });
 }
+// batchScrapeSelected 批量刮削勾选的文件夹（仅二级目录页面可用）：一次提交，后台按顺序逐个刮削。
+function batchScrapeSelected() {
+  var f = state.files;
+  if (!f.level2 || f.batchBusy) return;
+  var items = Object.keys(f.selected || {}).map(function (k) { return f.selected[k]; }).filter(function (x) { return x.dir; });
+  if (!items.length) { toast('请先勾选要刮削的文件夹', 'warn'); return; }
+  var owner = ownerLibrary();
+  var libs = (state.config && state.config.libraries) || [];
+  var reqItems = [], missing = '';
+  items.forEach(function (it) {
+    var existing = null;
+    libs.forEach(function (l) { if (l.remote_fid === it.fid) existing = l; });
+    if (existing) {
+      reqItems.push({ library_id: existing.id, sub_name: '' });
+    } else if (owner) {
+      reqItems.push({ library_id: owner.lib.id, sub_name: owner.rel.concat([it.name]).join('/') });
+    } else if (!missing) {
+      missing = it.name;
+    }
+  });
+  if (missing) { toast('「' + missing + '」尚未生成 STRM，请先点「批量生成STRM」', 'warn'); return; }
+  f.batchBusy = 'scrape';
+  renderApp();
+  api('POST', '/api/scrape/folders', { items: reqItems }).then(function (res) {
+    f.batchBusy = '';
+    state.scrape.loaded = false;
+    toast('已开始批量刮削 ' + (res.count || reqItems.length) + ' 个目录，完成后可在「刮削」页查看', 'ok');
+    renderApp();
+  }).catch(function (err) {
+    f.batchBusy = '';
+    toast(err.message, 'err');
+    renderApp();
+  });
+}
 function pageFiles() {
   var f = state.files;
   var cur = f.stack[f.stack.length - 1];
   var curFid = cur.fid;
   var sel = f.selected || {};
   var selCount = Object.keys(sel).length;
+  var selDirCount = Object.keys(sel).filter(function (k) { return sel[k].dir; }).length;
   var list = sortedFilesEntries(f, curFid);
   var renameOpen = !!(f.renameOpen && state.rename.fid);
   // 只有当前目录里直接放着视频文件时才显示「智能重命名」（仅包含子文件夹的目录不显示）
@@ -708,14 +789,17 @@ function pageFiles() {
   var level2 = f.level2 === true;
   var allChecked = list.length > 0 && list.every(function (e) { return sel[e.fid] !== undefined; });
   var h = [];
-  h.push('<div class="page-head"><div><h1>夸克网盘</h1><p class="sub">进入放有剧集视频的文件夹后，右上角会出现「智能重命名」；文件夹行可「设为媒体库」或直接「生成STRM」（二级目录可在生成前先「刮削」）；勾选后可批量删除，右键有更多操作。</p></div>' +
+  h.push('<div class="page-head"><div><h1>夸克网盘</h1><p class="sub">进入放有剧集视频的文件夹后，右上角会出现「智能重命名」；文件夹行可「设为媒体库」或直接「生成STRM」（二级目录可在生成前先「刮削」）；二级目录勾选多项后可批量刮削、批量生成STRM 或批量删除，其他目录仅支持批量删除，右键有更多操作。</p></div>' +
     '<div class="head-actions"><button class="btn ghost" data-action="files-refresh">' + icon('refresh') + '刷新</button></div></div>');
   h.push('<div class="card files-card">');
   h.push('<div class="row between" style="margin-bottom:8px"><div class="crumb">' + f.stack.map(function (t, i) {
     return (i ? '<span class="sep">/</span>' : '') + '<button class="' + (i === f.stack.length - 1 ? 'cur' : '') + '" data-action="files-crumb" data-idx="' + i + '">' + esc(t.name) + '</button>';
   }).join('') + '</div><div class="row">' +
     (!renameOpen && hasDirectVideo ? '<button class="btn primary sm" data-action="rename-open">' + icon('wand') + '智能重命名</button>' : '') +
-    (!renameOpen && selCount ? '<span class="hint">已选 ' + selCount + ' 项</span><button class="btn danger sm" data-action="files-delete-selected">' + icon('trash') + '删除所选（' + selCount + '）</button>' : '') +
+    (!renameOpen && selCount ? '<span class="hint">已选 ' + selCount + ' 项</span>' +
+      (level2 ? '<button class="btn primary sm" data-action="files-scrape-selected"' + (f.batchBusy ? ' disabled' : '') + '>' + (f.batchBusy === 'scrape' ? '<span class="spin"></span>提交中…' : icon('scrape') + '批量刮削（' + selDirCount + '）') + '</button>' +
+        '<button class="btn primary sm" data-action="files-gen-selected"' + (f.batchBusy ? ' disabled' : '') + '>' + (f.batchBusy === 'gen' ? '<span class="spin"></span>生成中 ' + Math.min((f.batchDone || 0) + 1, f.batchTotal || 1) + '/' + (f.batchTotal || 1) + '…' : icon('refresh') + '批量生成STRM（' + selDirCount + '）') + '</button>' : '') +
+      '<button class="btn danger sm" data-action="files-delete-selected"' + (f.batchBusy ? ' disabled' : '') + '>' + icon('trash') + '删除所选（' + selCount + '）</button>' : '') +
     '</div></div>');
   if (renameOpen) {
     h.push('</div>');
@@ -729,12 +813,12 @@ function pageFiles() {
   } else if (!f.entries.length) {
     h.push('<div class="empty"><div class="big">空文件夹</div>这里什么也没有。</div>');
   } else {
-    h.push('<div class="table-wrap"><table class="table compact"><thead><tr><th style="width:30px"><input type="checkbox" id="files-check-all"' + (allChecked ? ' checked' : '') + ' title="全选"></th>' + sortTh('名称', 'name', curFid) + sortTh('大小', 'size', curFid) + sortTh('修改时间', 'updated_at', curFid) + '<th style="text-align:right">操作</th></tr></thead><tbody>');
+    h.push('<div class="table-wrap"><table class="table compact"><thead><tr><th style="width:30px"><input type="checkbox" id="files-check-all"' + (allChecked ? ' checked' : '') + (f.batchBusy ? ' disabled' : '') + ' title="全选"></th>' + sortTh('名称', 'name', curFid) + sortTh('大小', 'size', curFid) + sortTh('修改时间', 'updated_at', curFid) + '<th style="text-align:right">操作</th></tr></thead><tbody>');
     list.forEach(function (e) {
       var ic = e.dir ? 'folder' : (e.is_video ? 'video' : 'file');
       var nameHtml = e.dir ? '<span class="txt" data-action="files-dir" data-fid="' + esc(e.fid) + '" data-name="' + esc(e.name) + '">' + esc(e.name) + '</span>' : '<span class="txt">' + esc(e.name) + '</span>';
       var rowAttrs = ' data-fid="' + esc(e.fid) + '" data-name="' + esc(e.name) + '" data-dir="' + (e.dir ? '1' : '0') + '" data-video="' + (e.is_video ? '1' : '0') + '"';
-      h.push('<tr data-row="1"' + rowAttrs + '><td><input type="checkbox" class="file-check" data-fid="' + esc(e.fid) + '" data-name="' + esc(e.name) + '" data-dir="' + (e.dir ? '1' : '0') + '"' + (sel[e.fid] !== undefined ? ' checked' : '') + '></td><td><div class="t-name ' + (e.dir ? 'dir' : '') + '">' + icon(ic) + nameHtml + '</div></td><td class="nowrap muted small">' + (e.dir ? '—' : fmtSize(e.size)) + '</td><td class="nowrap muted small">' + fmtTime(e.updated_at) + '</td><td><div class="t-actions">');
+      h.push('<tr data-row="1"' + rowAttrs + '><td><input type="checkbox" class="file-check" data-fid="' + esc(e.fid) + '" data-name="' + esc(e.name) + '" data-dir="' + (e.dir ? '1' : '0') + '"' + (sel[e.fid] !== undefined ? ' checked' : '') + (f.batchBusy ? ' disabled' : '') + '></td><td><div class="t-name ' + (e.dir ? 'dir' : '') + '">' + icon(ic) + nameHtml + '</div></td><td class="nowrap muted small">' + (e.dir ? '—' : fmtSize(e.size)) + '</td><td class="nowrap muted small">' + fmtTime(e.updated_at) + '</td><td><div class="t-actions">');
       if (e.dir) {
         if (!level2) {
           h.push('<button class="btn ghost sm" data-action="lib-from-dir"' + rowAttrs + '>' + icon('film') + '设为媒体库</button>');
@@ -752,7 +836,7 @@ function pageFiles() {
       h.push('</div></td></tr>');
     });
     h.push('</tbody></table></div>');
-    h.push('<div class="hint mt12">提示：在任意一行上点右键，可以快速打开 / 重命名 / 删除；勾选多项后右上角会出现「删除所选」。</div>');
+    h.push('<div class="hint mt12">提示：在任意一行上点右键，可以快速打开 / 重命名 / 删除；二级目录勾选多项后，右上角会出现「批量刮削」「批量生成STRM」和「删除所选」。</div>');
   }
   h.push('</div>');
   return h.join('');
@@ -1798,8 +1882,15 @@ function handleAction(a, id, el, ev) {
     case 'gen-strm-row':
       genStrmForFolder(el.getAttribute('data-fid'), el.getAttribute('data-name'), el);
       break;
+    case 'gen-strm-selected':
+    case 'files-gen-selected':
+      genStrmSelected();
+      break;
     case 'scrape-row':
       scrapeForFolder(el.getAttribute('data-fid'), el.getAttribute('data-name'), el);
+      break;
+    case 'files-scrape-selected':
+      batchScrapeSelected();
       break;
     case 'files-refresh':
       loadFiles(state.files.stack[state.files.stack.length - 1].fid);

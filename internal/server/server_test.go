@@ -1255,6 +1255,82 @@ func TestScrapeRefreshAndFolderAPI(t *testing.T) {
 	}
 }
 
+func TestScrapeFoldersBatchAPI(t *testing.T) {
+	e := newTestEnv(t)
+	// 未配置 Key
+	if code, _, _ := e.do("POST", "/api/scrape/folders", map[string]any{"items": []map[string]any{{"library_id": "x", "sub_name": "某剧"}}}, nil); code != http.StatusPreconditionFailed {
+		t.Fatalf("batch scrape without key should be 412, got %d", code)
+	}
+	if code, _, _ := e.do("PUT", "/api/config", map[string]any{
+		"public_base_url": e.baseURL, "play_mode": "proxy", "scan_interval_min": 30,
+		"scrape_api_key": "secret-tmdb-key", "scrape_proxy": "http://127.0.0.1:1",
+	}, nil); code != 200 {
+		t.Fatalf("put config = %d", code)
+	}
+	const libID = "batchlib"
+	if err := e.app.st.Update(func(c *store.Config) error {
+		c.Libraries = append(c.Libraries, store.Library{ID: libID, Name: "batch", LocalSubdir: "batch"})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// 参数校验
+	if code, _, _ := e.do("POST", "/api/scrape/folders", map[string]any{"items": []map[string]any{}}, nil); code != 400 {
+		t.Fatalf("batch scrape with empty items should be 400, got %d", code)
+	}
+	if code, _, _ := e.do("POST", "/api/scrape/folders", map[string]any{"items": []map[string]any{{"library_id": "no-such", "sub_name": "心诉"}}}, nil); code != 404 {
+		t.Fatalf("batch scrape unknown lib should be 404, got %d", code)
+	}
+	for _, sub := range []string{"心诉", "隐谜之事"} {
+		dir := filepath.Join(e.app.st.StrmDir(), "batch", sub)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, sub+".S01E01.strm"), []byte("http://x/1\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// 任一目录未生成 STRM 时整体拒绝，不启动半截任务
+	code, res, _ := e.do("POST", "/api/scrape/folders", map[string]any{"items": []map[string]any{
+		{"library_id": libID, "sub_name": "心诉"},
+		{"library_id": libID, "sub_name": "没有生成"},
+	}}, nil)
+	if code != 400 || !strings.Contains(res["error"].(string), "还没有生成 STRM") {
+		t.Fatalf("batch with missing strm should be 400, got %d %v", code, res)
+	}
+	if e.app.scraping.Load() {
+		t.Fatalf("rejected batch should not start scraping")
+	}
+	// 正常批量：重复项去重，只启动两个目录
+	code, res, _ = e.do("POST", "/api/scrape/folders", map[string]any{"items": []map[string]any{
+		{"library_id": libID, "sub_name": "心诉"},
+		{"library_id": libID, "sub_name": "隐谜之事"},
+		{"library_id": libID, "sub_name": "/心诉/"},
+	}}, nil)
+	if code != 200 || res["started"] != true || res["count"] != float64(2) {
+		t.Fatalf("batch scrape = %d %v", code, res)
+	}
+	deadline := time.Now().Add(8 * time.Second)
+	for e.app.scraping.Load() && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if e.app.scraping.Load() {
+		t.Fatalf("batch scrape did not finish in time")
+	}
+	for _, key := range []string{"batch/心诉", "batch/隐谜之事"} {
+		if _, ok := e.app.st.GetScrape(key); !ok {
+			t.Fatalf("batch scrape should persist record %s", key)
+		}
+	}
+	// 任务锁被占用时返回 409
+	e.app.scrapeMu.Lock()
+	code, _, _ = e.do("POST", "/api/scrape/folders", map[string]any{"items": []map[string]any{{"library_id": libID, "sub_name": "心诉"}}}, nil)
+	e.app.scrapeMu.Unlock()
+	if code != http.StatusConflict {
+		t.Fatalf("batch scrape while task lock held should be 409, got %d", code)
+	}
+}
+
 func TestClearPlaysAndRenameHistory(t *testing.T) {
 	e := newTestEnv(t)
 	e.app.st.AddPlay(store.PlayRecord{Fid: "f1", Name: "第1集.mkv", Mode: "proxy", At: 100, Status: 206})

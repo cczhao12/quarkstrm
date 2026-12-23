@@ -188,6 +188,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/scrape/match", s.handleScrapeMatch)
 	s.mux.HandleFunc("POST /api/scrape/refresh", s.handleScrapeRefresh)
 	s.mux.HandleFunc("POST /api/scrape/folder", s.handleScrapeFolder)
+	s.mux.HandleFunc("POST /api/scrape/folders", s.handleScrapeFolders)
 	s.mux.HandleFunc("POST /api/scrape/cleanup", s.handleScrapeCleanup)
 
 	// Jellyfin / 播放器端点（靠签名鉴权）

@@ -90,10 +90,23 @@ func writeScrapeStartErr(w http.ResponseWriter, err error) {
 	writeErr(w, code, err.Error())
 }
 
+// scrapeJob 是一次顺序执行的刮削任务：扫描 libs 中 onlyKey 对应的目录。
+type scrapeJob struct {
+	libs    []store.Library
+	onlyKey string
+	force   bool
+	reason  string
+}
+
 // startScrape 在后台启动一次刮削任务。
 // 获取任务锁、校验 Key、初始化客户端与执行 prepare（如保存手动指定的 TMDB ID）都在同一把锁内完成，
 // 任一环节失败时不会留下半截状态；成功返回 nil。
 func (s *Server) startScrape(libs []store.Library, onlyKey string, force bool, reason string, prepare func() error) error {
+	return s.startScrapeJobs([]scrapeJob{{libs: libs, onlyKey: onlyKey, force: force, reason: reason}}, prepare)
+}
+
+// startScrapeJobs 在后台按顺序执行一组刮削任务（批量目录刮削共用同一把任务锁）。
+func (s *Server) startScrapeJobs(jobs []scrapeJob, prepare func() error) error {
 	if !s.scrapeMu.TryLock() {
 		return errScrapeBusy
 	}
@@ -119,10 +132,12 @@ func (s *Server) startScrape(libs []store.Library, onlyKey string, force bool, r
 	s.scraping.Store(true)
 	go func() {
 		for {
-			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
-			recs := eng.RunAll(ctx, libs, onlyKey, force)
-			cancel()
-			log.Printf("刮削完成（%s）：处理 %d 个条目", reason, len(recs))
+			for _, j := range jobs {
+				ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
+				recs := eng.RunAll(ctx, j.libs, j.onlyKey, j.force)
+				cancel()
+				log.Printf("刮削完成（%s）：处理 %d 个条目", j.reason, len(recs))
+			}
 			// 处理运行期间排队的自动刮削任务
 			next, ok := s.popPendingScrape()
 			if !ok {
@@ -130,7 +145,7 @@ func (s *Server) startScrape(libs []store.Library, onlyKey string, force bool, r
 				s.scrapeMu.Unlock()
 				return
 			}
-			libs, onlyKey, force, reason = next.libs, next.key, false, "自动补刮"
+			jobs = []scrapeJob{{libs: next.libs, onlyKey: next.key, force: false, reason: "自动补刮"}}
 		}
 	}()
 	return nil
@@ -359,6 +374,72 @@ func (s *Server) handleScrapeFolder(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"started": true, "key": key})
+}
+
+// POST /api/scrape/folders  {items: [{library_id, sub_name?}]}
+// 批量刮削网盘二级目录勾选的多个文件夹：校验通过后在同一个后台任务里按顺序逐个刮削。
+func (s *Server) handleScrapeFolders(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Items []struct {
+			LibraryID string `json:"library_id"`
+			SubName   string `json:"sub_name"`
+		} `json:"items"`
+	}
+	if err := readJSON(r, &in); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := s.scrapePrecheck(); err != nil {
+		writeScrapeStartErr(w, err)
+		return
+	}
+	if len(in.Items) == 0 {
+		writeErr(w, http.StatusBadRequest, "没有选择要刮削的目录")
+		return
+	}
+	if len(in.Items) > 200 {
+		writeErr(w, http.StatusBadRequest, "单次最多刮削 200 个目录")
+		return
+	}
+	seen := map[string]bool{}
+	jobs := make([]scrapeJob, 0, len(in.Items))
+	for _, it := range in.Items {
+		lib := s.findLibrary(strings.TrimSpace(it.LibraryID))
+		if lib == nil {
+			writeErr(w, http.StatusNotFound, "未找到该目录所属的媒体库")
+			return
+		}
+		subName := strings.Trim(strings.TrimSpace(it.SubName), "/")
+		key := strm.SubtreeRel(lib.LocalSubdir, subName)
+		dedupe := lib.ID + "\x00" + key
+		if seen[dedupe] {
+			continue
+		}
+		seen[dedupe] = true
+		if !dirHasStrm(filepath.Join(s.st.StrmDir(), filepath.FromSlash(key)), 4) {
+			label := subName
+			if label == "" {
+				label = lib.Name
+			}
+			writeErr(w, http.StatusBadRequest, "「"+label+"」还没有生成 STRM，请先点「生成STRM」")
+			return
+		}
+		jobs = append(jobs, scrapeJob{
+			libs:    []store.Library{*lib},
+			onlyKey: key,
+			force:   false,
+			reason:  "批量刮削",
+		})
+	}
+	if len(jobs) == 0 {
+		writeErr(w, http.StatusBadRequest, "没有可刮削的目录")
+		return
+	}
+	if err := s.startScrapeJobs(jobs, nil); err != nil {
+		writeScrapeStartErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"started": true, "count": len(jobs)})
 }
 
 // POST /api/scrape/cleanup  {key?: string, all?: bool, records_only?: bool}
