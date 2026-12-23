@@ -76,7 +76,8 @@ var (
 	cnEpRe        = regexp.MustCompile(`第[ ]*([0-9零〇一二两三四五六七八九十百]+)[ ]*[集话話回期]`)
 	epRe          = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])(?:ep|e)[ ._-]?([0-9]{1,3})(?:[ ._-]*(?:-|~|至)[ ._-]*(?:ep?)?[ ._-]*([0-9]{1,3}))?`)
 	bracketNumRe  = regexp.MustCompile(`[\[【（(][ ]*([0-9]{1,3})[ ]*[\]】）)]`)
-	standaloneRe  = regexp.MustCompile(`(?:^|[^0-9a-z])([0-9]{1,3})(?:$|[^0-9a-z])`)
+	standaloneRe  = regexp.MustCompile(`(?i)(?:^|[^0-9a-z])([0-9]{1,3})(?:$|[^0-9a-z])`)
+	fpsRe         = regexp.MustCompile(`(?i)[0-9]{1,3}[ ]*(?:fps|帧率?|hz)`)
 	seasonCNRe    = regexp.MustCompile(`第[ ]*([0-9零〇一二两三四五六七八九十百]+)[ ]*[季部]`)
 	seasonEnRe    = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])(season[ ._-]*([0-9]{1,2}))(?:[^a-z0-9]|$)`)
 	seasonSRe     = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])(s([0-9]{1,2}))(?:[^a-z0-9]|$)`)
@@ -182,6 +183,7 @@ func parseEpisode(base string) (epInfo, bool) {
 	scan = resRe.ReplaceAllString(scan, " ")
 	scan = codecRe.ReplaceAllString(scan, " ")
 	scan = versionRe.ReplaceAllString(scan, " ")
+	scan = fpsRe.ReplaceAllString(scan, " ")
 	ms = standaloneRe.FindAllStringSubmatch(scan, -1)
 	for i := len(ms) - 1; i >= 0; i-- {
 		n, _ := strconv.Atoi(ms[i][1])

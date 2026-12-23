@@ -66,6 +66,12 @@ func TestParseEpisode(t *testing.T) {
 		{"剧名 - 09", true, 0, 9, 0},
 		{"10", true, 0, 10, 0},
 		{"剧名 11 1080p", true, 0, 11, 0},
+		{"11 4K 50FPS", true, 0, 11, 0},
+		{"12 4K 50FPS", true, 0, 12, 0},
+		{"13 4K 50 FPS", true, 0, 13, 0},
+		{"14 4K 50帧", true, 0, 14, 0},
+		{"剧名 15 2160p 60fps 10bit", true, 0, 15, 0},
+		{"剧名 HDR10 16", true, 0, 16, 0},
 		{"剧名 2024 1080p", false, 0, 0, 0},
 		{"20240101", false, 0, 0, 0},
 		{"Movie 2024 5.1", false, 0, 0, 0},
@@ -105,6 +111,27 @@ func TestBuildPlanBasic(t *testing.T) {
 		}
 	}
 	if plan.Renameable != 2 || plan.Skipped != 2 {
+		t.Errorf("counts = %+v", plan)
+	}
+}
+
+func TestBuildPlanNumberedWithNoise(t *testing.T) {
+	plan := BuildPlan("心诉", []Item{
+		{Fid: "a", Name: "11 4K 50FPS.mp4"},
+		{Fid: "b", Name: "12 4K 50FPS.mp4"},
+		{Fid: "c", Name: "心诉.S01E10.mp4"},
+	}, Options{})
+	want := map[string]string{
+		"a": "心诉.S01E11.mp4",
+		"b": "心诉.S01E12.mp4",
+		"c": "心诉.S01E10.mp4",
+	}
+	for _, e := range plan.Items {
+		if e.NewName != want[e.Fid] {
+			t.Errorf("fid %s: got %q want %q (status=%s reason=%s)", e.Fid, e.NewName, want[e.Fid], e.Status, e.Reason)
+		}
+	}
+	if plan.Conflicts != 0 || plan.Renameable != 2 || plan.Unchanged != 1 {
 		t.Errorf("counts = %+v", plan)
 	}
 }
