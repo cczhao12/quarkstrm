@@ -300,6 +300,16 @@ func ParseEpisode(name string) (season, episode int, ok bool) {
 	return info.season, info.ep, true
 }
 
+// HasEpisodeMarker 判断名称是否带明确的剧集标记（S01E01 / EP01 / 第1集 等）。
+// 不做纯数字兜底：电影文件名里的年份/编码数字不应被当成集数。
+func HasEpisodeMarker(name string) bool {
+	base := filepath.Base(name)
+	if IsVideo(base) {
+		base = strings.TrimSuffix(base, filepath.Ext(base))
+	}
+	return sxeRe.MatchString(base) || cnEpRe.MatchString(base) || epRe.MatchString(base)
+}
+
 // FormatName 生成目标文件名。
 func FormatName(series string, season, ep, epEnd int, ext string) string {
 	base := fmt.Sprintf("%s.S%02dE%02d", series, season, ep)

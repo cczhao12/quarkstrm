@@ -15,6 +15,13 @@ import (
 	"github.com/cczhao12/quarkstrm/internal/quark"
 	"github.com/cczhao12/quarkstrm/internal/rename"
 	"github.com/cczhao12/quarkstrm/internal/store"
+	"github.com/cczhao12/quarkstrm/internal/strm"
+)
+
+// 媒体库相关的哨兵错误：调用方用 errors.Is 区分状态码，不依赖错误文案。
+var (
+	errLibExists   = errors.New("该文件夹已经添加为媒体库")
+	errLibNotFound = errors.New("媒体库不存在")
 )
 
 // quarkErr 把夸克客户端错误转成合适的 HTTP 状态码与提示。
@@ -104,11 +111,12 @@ func (s *Server) handleGetConfig(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, s.buildConfigResp())
 }
 
-// PUT /api/config
+// PUT /api/config 支持部分更新：只有请求里出现的字段才会被修改，
+// 避免某个保存入口漏传字段时把基础地址、播放方式等重置。
 func (s *Server) handlePutConfig(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		PublicBaseURL   string  `json:"public_base_url"`
-		PlayMode        string  `json:"play_mode"`
+		PublicBaseURL   *string `json:"public_base_url"`
+		PlayMode        *string `json:"play_mode"`
 		ScanIntervalMin *int    `json:"scan_interval_min"`
 		StrmDir         *string `json:"strm_dir"`
 		ScrapeEnabled   *bool   `json:"scrape_enabled"`
@@ -120,21 +128,27 @@ func (s *Server) handlePutConfig(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	base := strings.TrimRight(strings.TrimSpace(in.PublicBaseURL), "/")
-	if base != "" {
-		u, err := url.ParseRequestURI(base)
-		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-			writeErr(w, http.StatusBadRequest, "基础地址格式不正确，应类似 http://192.168.1.10:28090")
-			return
+	var base string
+	if in.PublicBaseURL != nil {
+		base = strings.TrimRight(strings.TrimSpace(*in.PublicBaseURL), "/")
+		if base != "" {
+			u, err := url.ParseRequestURI(base)
+			if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+				writeErr(w, http.StatusBadRequest, "基础地址格式不正确，应类似 http://192.168.1.10:28090")
+				return
+			}
 		}
 	}
-	mode := in.PlayMode
-	if mode == "" {
-		mode = "proxy"
-	}
-	if mode != "proxy" && mode != "redirect" {
-		writeErr(w, http.StatusBadRequest, "播放方式只能是 proxy（服务端代理）或 redirect（302 直连）")
-		return
+	var mode string
+	if in.PlayMode != nil {
+		mode = *in.PlayMode
+		if mode == "" {
+			mode = "proxy"
+		}
+		if mode != "proxy" && mode != "redirect" {
+			writeErr(w, http.StatusBadRequest, "播放方式只能是 proxy（服务端代理）或 redirect（302 直连）")
+			return
+		}
 	}
 	if in.ScanIntervalMin != nil && (*in.ScanIntervalMin < 0 || *in.ScanIntervalMin > 1440) {
 		writeErr(w, http.StatusBadRequest, "自动生成间隔需在 0~1440 分钟之间")
@@ -166,8 +180,12 @@ func (s *Server) handlePutConfig(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := s.st.Update(func(c *store.Config) error {
-		c.PublicBaseURL = base
-		c.PlayMode = mode
+		if in.PublicBaseURL != nil {
+			c.PublicBaseURL = base
+		}
+		if in.PlayMode != nil {
+			c.PlayMode = mode
+		}
 		if in.ScanIntervalMin != nil {
 			c.ScanIntervalMin = *in.ScanIntervalMin
 		}
@@ -391,7 +409,7 @@ func (s *Server) handleAddLibrary(w http.ResponseWriter, r *http.Request) {
 	err := s.st.Update(func(c *store.Config) error {
 		for _, l := range c.Libraries {
 			if l.RemoteFID == in.Fid {
-				return errors.New("该文件夹已经添加为媒体库")
+				return errLibExists
 			}
 		}
 		sub = uniqueSubdir(c.Libraries, sub, "")
@@ -409,7 +427,7 @@ func (s *Server) handleAddLibrary(w http.ResponseWriter, r *http.Request) {
 	})
 	if err != nil {
 		code := http.StatusInternalServerError
-		if strings.Contains(err.Error(), "已经添加") {
+		if errors.Is(err, errLibExists) {
 			code = http.StatusConflict
 		}
 		writeErr(w, code, err.Error())
@@ -435,25 +453,7 @@ func sanitizeSubdir(name string) string {
 	if s == "" || s == "/" || s == "." || s == ".." {
 		return ""
 	}
-	return strings.TrimSuffix(filepathBaseSafe(s), ".strm")
-}
-
-// filepathBaseSafe 清理单级目录名（不含分隔符）。
-func filepathBaseSafe(name string) string {
-	var b strings.Builder
-	for _, r := range strings.TrimSpace(name) {
-		bad := r < 32 || r == '<' || r == '>' || r == ':' || r == '"' || r == '/' || r == 92 || r == '|' || r == '?' || r == '*'
-		if bad {
-			b.WriteRune('_')
-		} else {
-			b.WriteRune(r)
-		}
-	}
-	out := strings.TrimRight(strings.TrimSpace(b.String()), ". ")
-	if out == "" || out == "." || out == ".." {
-		return ""
-	}
-	return out
+	return strings.TrimSuffix(strm.SanitizeSegment(s), ".strm")
 }
 
 func uniqueSubdir(libs []store.Library, sub, selfID string) string {
@@ -514,11 +514,11 @@ func (s *Server) handleUpdateLibrary(w http.ResponseWriter, r *http.Request) {
 			updated = *l
 			return nil
 		}
-		return errors.New("媒体库不存在")
+		return errLibNotFound
 	})
 	if err != nil {
 		code := http.StatusBadRequest
-		if err.Error() == "媒体库不存在" {
+		if errors.Is(err, errLibNotFound) {
 			code = http.StatusNotFound
 		}
 		writeErr(w, code, err.Error())
@@ -713,7 +713,7 @@ func validateNewName(oldName, newName string) error {
 		return errors.New("新名称过长")
 	}
 	for _, r := range name {
-		if r < 32 || r == '/' || r == 92 || r == ':' || r == '*' || r == '?' || r == '"' || r == '<' || r == '>' || r == '|' {
+		if strm.IsInvalidNameRune(r) {
 			return errors.New("新名称包含非法字符")
 		}
 	}
@@ -796,7 +796,7 @@ func (s *Server) handleRenameApply(w http.ResponseWriter, r *http.Request) {
 			if errors.As(err, &ae) {
 				msg = ae.Message
 			}
-			if errors.Is(err, quark.ErrUnauthorized) || errors.Is(err, quark.ErrNoCookie) || strings.Contains(msg, "登录") {
+			if quark.IsAuthError(err) {
 				abortMsg = "夸克登录已失效，请重新登录后重试"
 				results[i].Message = abortMsg
 				continue
@@ -806,11 +806,10 @@ func (s *Server) handleRenameApply(w http.ResponseWriter, r *http.Request) {
 		}
 		results[i].OK = true
 		results[i].Message = "重命名成功"
+		okCount++
 	}
 	for i := range results {
-		if results[i].OK && results[i].Message == "重命名成功" {
-			okCount++
-		} else if !results[i].OK {
+		if !results[i].OK {
 			failCount++
 		}
 	}
@@ -848,6 +847,29 @@ func (s *Server) handleRenameHistory(w http.ResponseWriter, r *http.Request) {
 		all = []store.RenameBatch{}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"batches": all})
+}
+
+// POST /api/plays/clear  清空最近播放记录（并重置内存中的观看会话）
+func (s *Server) handlePlaysClear(w http.ResponseWriter, r *http.Request) {
+	n, err := s.st.ClearPlays()
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	s.playMu.Lock()
+	s.plays = map[string]*playSession{}
+	s.playMu.Unlock()
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "cleared": n})
+}
+
+// POST /api/rename/history/clear
+func (s *Server) handleRenameHistoryClear(w http.ResponseWriter, r *http.Request) {
+	n, err := s.st.ClearRenames()
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "cleared": n})
 }
 
 // POST /api/rename/undo

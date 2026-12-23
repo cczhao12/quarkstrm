@@ -302,29 +302,41 @@ func RandomHex(n int) string {
 
 // ---------- 配置 ----------
 
+// cloneConfig 深拷贝配置，避免调用方修改与 Store 内部共享的嵌套字段（Libraries/Trail/LastScan/Account）。
+func cloneConfig(c Config) Config {
+	if c.Libraries != nil {
+		libs := make([]Library, len(c.Libraries))
+		for i, l := range c.Libraries {
+			if l.Trail != nil {
+				l.Trail = append([]TrailItem(nil), l.Trail...)
+			}
+			if l.LastScan != nil {
+				cp := *l.LastScan
+				l.LastScan = &cp
+			}
+			libs[i] = l
+		}
+		c.Libraries = libs
+	}
+	if c.Account != nil {
+		a := *c.Account
+		c.Account = &a
+	}
+	return c
+}
+
 // Config 返回配置副本。
 func (s *Store) Config() Config {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	c := s.cfg
-	c.Libraries = append([]Library(nil), s.cfg.Libraries...)
-	if s.cfg.Account != nil {
-		a := *s.cfg.Account
-		c.Account = &a
-	}
-	return c
+	return cloneConfig(s.cfg)
 }
 
 // Update 在锁内修改配置并落盘；fn 返回错误时不保存。
 func (s *Store) Update(fn func(*Config) error) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	c := s.cfg
-	c.Libraries = append([]Library(nil), s.cfg.Libraries...)
-	if s.cfg.Account != nil {
-		a := *s.cfg.Account
-		c.Account = &a
-	}
+	c := cloneConfig(s.cfg)
 	if err := fn(&c); err != nil {
 		return err
 	}
@@ -459,6 +471,18 @@ func (s *Store) Plays() []PlayRecord {
 	return append([]PlayRecord(nil), s.state.Plays...)
 }
 
+// ClearPlays 清空最近播放记录并落盘，返回清除条数。
+func (s *Store) ClearPlays() (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := len(s.state.Plays)
+	if n == 0 {
+		return 0, nil
+	}
+	s.state.Plays = nil
+	return n, writeJSON(s.statePath, &s.state)
+}
+
 // ---------- 刮削记录 ----------
 
 // Scrapes 返回全部刮削记录副本（key → 记录）。
@@ -526,6 +550,18 @@ func (s *Store) Renames() []RenameBatch {
 	out := make([]RenameBatch, len(s.renames))
 	copy(out, s.renames)
 	return out
+}
+
+// ClearRenames 清空重命名历史并落盘，返回清除条数。
+func (s *Store) ClearRenames() (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := len(s.renames)
+	if n == 0 {
+		return 0, nil
+	}
+	s.renames = nil
+	return n, writeJSON(s.renamePath, &s.renames)
 }
 
 // AddRenameBatch 新增一个批次（最多保留 50 个）。

@@ -19,7 +19,31 @@ type scanResult struct {
 	Summary   store.ScanSummary `json:"summary"`
 }
 
-// doScan 执行一次同步并回写媒体库状态。调用方需持有 syncMu。
+// findLibrary 返回 id 对应的媒体库副本；不存在返回 nil。
+func (s *Server) findLibrary(id string) *store.Library {
+	for _, l := range s.st.Config().Libraries {
+		if l.ID == id {
+			ll := l
+			return &ll
+		}
+	}
+	return nil
+}
+
+// beginSync 尝试占用同步任务（同一时刻只允许一个扫描/生成任务）。
+// 成功时返回释放函数，调用方必须 defer release()；已被占用时 ok 为 false。
+func (s *Server) beginSync() (release func(), ok bool) {
+	if !s.syncMu.TryLock() {
+		return nil, false
+	}
+	s.syncing.Store(true)
+	return func() {
+		s.syncing.Store(false)
+		s.syncMu.Unlock()
+	}, true
+}
+
+// doScan 执行一次同步并回写媒体库状态。调用方需持有同步锁。
 func (s *Server) doScan(ctx context.Context, lib store.Library, force bool, base string) store.ScanSummary {
 	sum := strm.SyncLibrary(ctx, s.Quark(), s.st, lib, force, func(fid, name string) string {
 		return s.streamURL(base, fid, name)
@@ -55,28 +79,17 @@ func (s *Server) scanOne(w http.ResponseWriter, r *http.Request, id string, forc
 		writeErr(w, http.StatusPreconditionFailed, "尚未设置夸克 Cookie，请先在设置中登录")
 		return
 	}
-	cfg := s.st.Config()
-	var lib *store.Library
-	for _, l := range cfg.Libraries {
-		if l.ID == id {
-			ll := l
-			lib = &ll
-			break
-		}
-	}
+	lib := s.findLibrary(id)
 	if lib == nil {
 		writeErr(w, http.StatusNotFound, "媒体库不存在")
 		return
 	}
-	if !s.syncMu.TryLock() {
+	release, ok := s.beginSync()
+	if !ok {
 		writeErr(w, http.StatusConflict, "已有同步任务在进行中，请稍候")
 		return
 	}
-	s.syncing.Store(true)
-	defer func() {
-		s.syncing.Store(false)
-		s.syncMu.Unlock()
-	}()
+	defer release()
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Minute)
 	defer cancel()
 	sum := s.doScan(ctx, *lib, force, base)
@@ -110,35 +123,24 @@ func (s *Server) scanSubtree(w http.ResponseWriter, r *http.Request, libID, subF
 		writeErr(w, http.StatusBadRequest, "缺少子目录信息")
 		return
 	}
-	cfg := s.st.Config()
-	var lib *store.Library
-	for _, l := range cfg.Libraries {
-		if l.ID == libID {
-			ll := l
-			lib = &ll
-			break
-		}
-	}
+	lib := s.findLibrary(libID)
 	if lib == nil {
 		writeErr(w, http.StatusNotFound, "媒体库不存在")
 		return
 	}
-	if !s.syncMu.TryLock() {
+	release, ok := s.beginSync()
+	if !ok {
 		writeErr(w, http.StatusConflict, "已有同步任务在进行中，请稍候")
 		return
 	}
-	s.syncing.Store(true)
-	defer func() {
-		s.syncing.Store(false)
-		s.syncMu.Unlock()
-	}()
+	defer release()
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Minute)
 	defer cancel()
 	sum := strm.SyncSubtree(ctx, s.Quark(), s.st, *lib, subFID, subName, force, func(fid, name string) string {
 		return s.streamURL(base, fid, name)
 	})
 	if sum.Error == "" && sum.Added+sum.Updated+sum.Removed > 0 {
-		s.triggerScrape(*lib, scrapeKeyForSubtree(*lib, subName))
+		s.triggerScrape(*lib, strm.SubtreeRel(lib.LocalSubdir, subName))
 	}
 	showName := subName
 	if i := strings.LastIndex(subName, "/"); i >= 0 {
@@ -177,15 +179,12 @@ func (s *Server) handleScanAll(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusPreconditionFailed, "尚未设置夸克 Cookie，请先在设置中登录")
 		return
 	}
-	if !s.syncMu.TryLock() {
+	release, ok := s.beginSync()
+	if !ok {
 		writeErr(w, http.StatusConflict, "已有同步任务在进行中，请稍候")
 		return
 	}
-	s.syncing.Store(true)
-	defer func() {
-		s.syncing.Store(false)
-		s.syncMu.Unlock()
-	}()
+	defer release()
 	cfg := s.st.Config()
 	// 传了 library_ids 时只生成这些媒体库（不要求启用，供网盘按目录批量生成使用）；否则生成全部已启用的媒体库。
 	only := make(map[string]bool, len(in.LibraryIDs))
@@ -248,15 +247,14 @@ func (s *Server) autoSyncOnce() {
 		if lib.LastScan != nil && time.Since(time.UnixMilli(lib.LastScan.At)) < interval {
 			continue
 		}
-		if !s.syncMu.TryLock() {
+		release, ok := s.beginSync()
+		if !ok {
 			return
 		}
-		s.syncing.Store(true)
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
 		_ = s.doScan(ctx, lib, false, base)
 		cancel()
-		s.syncing.Store(false)
-		s.syncMu.Unlock()
+		release()
 	}
 }
 
@@ -298,14 +296,11 @@ func (s *Server) rescanAfterChange() {
 	if base == "" || s.Quark().Cookie() == "" {
 		return
 	}
-	if !s.syncMu.TryLock() {
+	release, ok := s.beginSync()
+	if !ok {
 		return // 已有扫描在跑时会读取最新目录，这里不重复
 	}
-	s.syncing.Store(true)
-	defer func() {
-		s.syncing.Store(false)
-		s.syncMu.Unlock()
-	}()
+	defer release()
 	for _, lib := range cfg.Libraries {
 		if !lib.Enabled {
 			continue

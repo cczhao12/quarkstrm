@@ -313,8 +313,9 @@ func TestScrapeMovieAmbiguousOverrideCleanup(t *testing.T) {
 	if len(recs2) != 1 {
 		t.Fatalf("期望 1 条记录，实际 %d", len(recs2))
 	}
+	// 多版本跳过只是目录识别阶段的提醒（记入 Message），不算本阶段写入失败，状态仍为完成
 	r := recs2[0]
-	if r.Status != StatusPartial || r.MatchedID != 1368337 || r.Title != "奥德赛" {
+	if r.Status != StatusOK || r.MatchedID != 1368337 || r.Title != "奥德赛" {
 		t.Fatalf("指定 ID 后刮削结果异常: %+v", r)
 	}
 	if !strings.Contains(r.Message, "仅刮削") {

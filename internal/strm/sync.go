@@ -27,11 +27,14 @@ const (
 
 var badChars = map[rune]bool{'<': true, '>': true, ':': true, '"': true, '/': true, '\\': true, '|': true, '?': true, '*': true}
 
+// IsInvalidNameRune 判断字符是否是 Windows/Linux 文件名非法字符（控制字符或 \ / : * ? " < > |）。
+func IsInvalidNameRune(r rune) bool { return r < 32 || badChars[r] }
+
 // SanitizeSegment 把网盘名称转成 Windows/Linux 都合法的单级路径名。
 func SanitizeSegment(name string) string {
 	var b strings.Builder
 	for _, r := range name {
-		if r < 32 || badChars[r] {
+		if IsInvalidNameRune(r) {
 			b.WriteRune('_')
 		} else {
 			b.WriteRune(r)
@@ -47,6 +50,18 @@ func SanitizeSegment(name string) string {
 		out = string(rs[:120])
 	}
 	return out
+}
+
+// SubtreeRel 返回媒体库下某个子目录相对 STRM 根目录的路径（斜杠分隔，各级已清洗）。
+// 生成 STRM 与刮削条目键共用它，保证两边算出的路径一致。
+func SubtreeRel(localSubdir, subName string) string {
+	segs := []string{SanitizeSegment(localSubdir)}
+	for _, seg := range strings.Split(subName, "/") {
+		if seg != "" && seg != "." {
+			segs = append(segs, SanitizeSegment(seg))
+		}
+	}
+	return path.Join(segs...)
 }
 
 // BuildURL 根据文件 fid 与文件名生成播放地址（由 server 注入签名逻辑）。
@@ -146,7 +161,7 @@ func syncRange(ctx context.Context, lister Lister, st *store.Store, lib store.Li
 
 	// 生成/更新 .strm
 	for rel, ent := range newManifest {
-		abs, ok := safeJoin(strmRoot, rel)
+		abs, ok := SafeJoin(strmRoot, rel)
 		if !ok {
 			warnings = append(warnings, "非法路径已跳过: "+rel)
 			delete(newManifest, rel)
@@ -181,13 +196,7 @@ func syncRange(ctx context.Context, lister Lister, st *store.Store, lib store.Li
 	scopedOld := oldManifest
 	prefix := ""
 	if subtree {
-		segs := []string{sub}
-		for _, seg := range strings.Split(startRel, "/") {
-			if seg != "" && seg != "." {
-				segs = append(segs, SanitizeSegment(seg))
-			}
-		}
-		prefix = path.Join(segs...) + "/"
+		prefix = SubtreeRel(lib.LocalSubdir, startRel) + "/"
 		scopedOld = map[string]store.ManifestEntry{}
 		for rel, ent := range oldManifest {
 			if strings.HasPrefix(rel, prefix) {
@@ -212,7 +221,7 @@ func syncRange(ctx context.Context, lister Lister, st *store.Store, lib store.Li
 			}
 		} else {
 			for _, rel := range stale {
-				abs, ok := safeJoin(strmRoot, rel)
+				abs, ok := SafeJoin(strmRoot, rel)
 				if !ok {
 					continue
 				}
@@ -253,11 +262,11 @@ func syncRange(ctx context.Context, lister Lister, st *store.Store, lib store.Li
 	return sum
 }
 
-// safeJoin 拼接并确认结果仍位于 libDir 之内，防止路径穿越。
-func safeJoin(rootDir, rel string) (string, bool) {
-	clean := path.Clean("/" + rel)
+// SafeJoin 拼接相对路径并确认结果仍位于 rootDir 之内，防止路径穿越。
+func SafeJoin(rootDir, rel string) (string, bool) {
+	clean := path.Clean("/" + strings.ReplaceAll(rel, "\\", "/"))
 	clean = strings.TrimPrefix(clean, "/")
-	if clean == "" || strings.HasPrefix(clean, "..") {
+	if clean == "" || clean == "." || strings.HasPrefix(clean, "..") {
 		return "", false
 	}
 	abs := filepath.Join(rootDir, filepath.FromSlash(clean))

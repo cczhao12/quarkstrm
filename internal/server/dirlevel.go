@@ -45,8 +45,8 @@ func (s *Server) storeDirHasVideo(fid string, has bool) {
 
 // isLevel2Dir 判断当前网盘目录是否为「第 2 级目录」：
 // 直接装着视频的文件夹是第 1 级；它的上一级（子文件夹中直接含视频文件）是第 2 级。
-// 第 2 级目录以子文件夹为行 → 只显示「生成STRM」，不显示「设为媒体库」；
-// 第 3 级及以上（子文件夹都只是分类/季目录，不直接含视频）→ 两者都显示。
+// 第 2 级目录以子文件夹为行 → 显示「刮削」「生成STRM」，不显示「设为媒体库」；
+// 第 3 级及以上（子文件夹都只是分类/季目录，不直接含视频）→ 显示「设为媒体库」「生成STRM」。
 // 不依赖「当前目录是否为已登记媒体库」，所以多套一层目录的媒体库也不会错位。
 func (s *Server) isLevel2Dir(ctx context.Context, entries []fileEntry) bool {
 	hasDir := false

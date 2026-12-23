@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"net/http"
@@ -16,6 +17,12 @@ import (
 	"github.com/cczhao12/quarkstrm/internal/scrape"
 	"github.com/cczhao12/quarkstrm/internal/store"
 	"github.com/cczhao12/quarkstrm/internal/strm"
+)
+
+// 刮削启动相关错误：调用方用 errors.Is 区分状态码与提示文案。
+var (
+	errScrapeBusy  = errors.New("已有刮削任务在进行中，请稍候")
+	errScrapeNoKey = errors.New("请先在「设置 → 自动刮削」中填写 TMDB API Key")
 )
 
 func validateProxyURL(p string) error {
@@ -61,21 +68,51 @@ func (s *Server) popPendingScrape() (pendingScrape, bool) {
 	return p, true
 }
 
-// startScrape 在后台启动一次刮削任务；已有任务在进行或未填 API Key 时返回 false。
-func (s *Server) startScrape(libs []store.Library, onlyKey string, force bool, reason string) bool {
+// scrapePrecheck 做一次快速预检（未填 Key / 已有任务）；真正的并发互斥由 startScrape 在锁内保证。
+func (s *Server) scrapePrecheck() error {
+	if strings.TrimSpace(s.st.Config().ScrapeAPIKey) == "" {
+		return errScrapeNoKey
+	}
+	if s.scraping.Load() {
+		return errScrapeBusy
+	}
+	return nil
+}
+
+func writeScrapeStartErr(w http.ResponseWriter, err error) {
+	code := http.StatusInternalServerError
+	switch {
+	case errors.Is(err, errScrapeBusy):
+		code = http.StatusConflict
+	case errors.Is(err, errScrapeNoKey):
+		code = http.StatusPreconditionFailed
+	}
+	writeErr(w, code, err.Error())
+}
+
+// startScrape 在后台启动一次刮削任务。
+// 获取任务锁、校验 Key、初始化客户端与执行 prepare（如保存手动指定的 TMDB ID）都在同一把锁内完成，
+// 任一环节失败时不会留下半截状态；成功返回 nil。
+func (s *Server) startScrape(libs []store.Library, onlyKey string, force bool, reason string, prepare func() error) error {
 	if !s.scrapeMu.TryLock() {
-		return false
+		return errScrapeBusy
 	}
 	cfg := s.st.Config()
 	if strings.TrimSpace(cfg.ScrapeAPIKey) == "" {
 		s.scrapeMu.Unlock()
-		return false
+		return errScrapeNoKey
 	}
 	tmdb, err := scrape.NewTMDB(cfg.ScrapeAPIKey, cfg.ScrapeProxy)
 	if err != nil {
 		s.scrapeMu.Unlock()
 		log.Printf("初始化 TMDB 客户端失败: %v", err)
-		return false
+		return fmt.Errorf("初始化 TMDB 客户端失败: %w", err)
+	}
+	if prepare != nil {
+		if err := prepare(); err != nil {
+			s.scrapeMu.Unlock()
+			return err
+		}
 	}
 	strmRoot := s.st.StrmDir()
 	eng := scrape.NewEngine(tmdb, strmRoot, s.st)
@@ -96,7 +133,7 @@ func (s *Server) startScrape(libs []store.Library, onlyKey string, force bool, r
 			libs, onlyKey, force, reason = next.libs, next.key, false, "自动补刮"
 		}
 	}()
-	return true
+	return nil
 }
 
 // triggerScrape 在 STRM 发生变化后自动刮削（仅当自动刮削已开启并填写了 Key）。
@@ -105,27 +142,15 @@ func (s *Server) triggerScrape(lib store.Library, onlyKey string) {
 	if !cfg.ScrapeEnabled || strings.TrimSpace(cfg.ScrapeAPIKey) == "" {
 		return
 	}
-	if !s.startScrape([]store.Library{lib}, onlyKey, false, "自动") {
+	if err := s.startScrape([]store.Library{lib}, onlyKey, false, "自动", nil); errors.Is(err, errScrapeBusy) {
 		// 已有任务在跑：排队，等当前任务结束后继续，避免一次「全部生成STRM」漏掉后面的媒体库
 		s.queueScrape(lib, onlyKey)
 	}
 }
 
-// scrapeKeyForSubtree 计算网盘子目录对应的刮削条目键前缀（与 strm 生成使用的相对路径一致）。
-func scrapeKeyForSubtree(lib store.Library, subName string) string {
-	segs := []string{strm.SanitizeSegment(lib.LocalSubdir)}
-	for _, seg := range strings.Split(subName, "/") {
-		if seg != "" && seg != "." {
-			segs = append(segs, strm.SanitizeSegment(seg))
-		}
-	}
-	return strings.Join(segs, "/")
-}
-
 // libForScrapeKey 找到键所属的媒体库。
 func (s *Server) libForScrapeKey(key string) *store.Library {
-	cfg := s.st.Config()
-	for _, l := range cfg.Libraries {
+	for _, l := range s.st.Config().Libraries {
 		sub := strm.SanitizeSegment(l.LocalSubdir)
 		if key == sub || strings.HasPrefix(key, sub+"/") {
 			ll := l
@@ -181,34 +206,27 @@ func (s *Server) handleScrapeRun(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	cfg := s.st.Config()
-	if strings.TrimSpace(cfg.ScrapeAPIKey) == "" {
-		writeErr(w, http.StatusPreconditionFailed, "请先在「设置」中填写 TMDB API Key")
+	if err := s.scrapePrecheck(); err != nil {
+		writeScrapeStartErr(w, err)
 		return
 	}
 	var libs []store.Library
 	if id := strings.TrimSpace(in.LibraryID); id != "" {
-		found := false
-		for _, l := range cfg.Libraries {
-			if l.ID == id {
-				libs = append(libs, l)
-				found = true
-				break
-			}
-		}
-		if !found {
+		lib := s.findLibrary(id)
+		if lib == nil {
 			writeErr(w, http.StatusNotFound, "媒体库不存在")
 			return
 		}
+		libs = append(libs, *lib)
 	} else {
-		libs = cfg.Libraries
+		libs = s.st.Config().Libraries
 	}
 	if len(libs) == 0 {
 		writeErr(w, http.StatusBadRequest, "还没有媒体库，请先生成 STRM")
 		return
 	}
-	if !s.startScrape(libs, "", false, "手动") {
-		writeErr(w, http.StatusConflict, "已有刮削任务在进行中，请稍候")
+	if err := s.startScrape(libs, "", false, "手动", nil); err != nil {
+		writeScrapeStartErr(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"started": true})
@@ -233,12 +251,8 @@ func (s *Server) handleScrapeMatch(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "TMDB ID 不正确")
 		return
 	}
-	if strings.TrimSpace(s.st.Config().ScrapeAPIKey) == "" {
-		writeErr(w, http.StatusPreconditionFailed, "请先在「设置」中填写 TMDB API Key")
-		return
-	}
-	if s.scraping.Load() {
-		writeErr(w, http.StatusConflict, "已有刮削任务在进行中，请稍候")
+	if err := s.scrapePrecheck(); err != nil {
+		writeScrapeStartErr(w, err)
 		return
 	}
 	lib := s.libForScrapeKey(key)
@@ -246,24 +260,18 @@ func (s *Server) handleScrapeMatch(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "未找到该目录所属的媒体库")
 		return
 	}
-	prev, existed := s.st.GetScrape(key)
-	rec := prev
-	if !existed {
-		rec = store.ScrapeRecord{Key: key}
-	}
-	rec.ManualID = in.TmdbID
-	if err := s.st.PutScrape(rec); err != nil {
-		writeErr(w, http.StatusInternalServerError, "保存匹配失败: "+err.Error())
-		return
-	}
-	if !s.startScrape([]store.Library{*lib}, key, true, "指定 TMDB ID") {
-		// 启动失败（并发任务刚被占用）：恢复原记录
-		if existed {
-			_ = s.st.PutScrape(prev)
-		} else {
-			_ = s.st.DeleteScrape(key)
+	// 手动 ID 在任务锁内写入：启动失败不会改动已有记录，也无需回滚
+	prepare := func() error {
+		rec, _ := s.st.GetScrape(key)
+		rec.Key = key
+		rec.ManualID = in.TmdbID
+		if err := s.st.PutScrape(rec); err != nil {
+			return fmt.Errorf("保存匹配失败: %w", err)
 		}
-		writeErr(w, http.StatusConflict, "已有刮削任务在进行中，请稍候")
+		return nil
+	}
+	if err := s.startScrape([]store.Library{*lib}, key, true, "指定 ID", prepare); err != nil {
+		writeScrapeStartErr(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"started": true})
@@ -283,12 +291,8 @@ func (s *Server) handleScrapeRefresh(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "缺少目录标识")
 		return
 	}
-	if strings.TrimSpace(s.st.Config().ScrapeAPIKey) == "" {
-		writeErr(w, http.StatusPreconditionFailed, "请先在「设置 → 自动刮削」中填写 TMDB API Key")
-		return
-	}
-	if s.scraping.Load() {
-		writeErr(w, http.StatusConflict, "已有刮削任务在进行中，请稍候")
+	if err := s.scrapePrecheck(); err != nil {
+		writeScrapeStartErr(w, err)
 		return
 	}
 	lib := s.libForScrapeKey(key)
@@ -296,8 +300,8 @@ func (s *Server) handleScrapeRefresh(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "未找到该目录所属的媒体库")
 		return
 	}
-	if !s.startScrape([]store.Library{*lib}, key, true, "重新刮削") {
-		writeErr(w, http.StatusConflict, "已有刮削任务在进行中，请稍候")
+	if err := s.startScrape([]store.Library{*lib}, key, true, "重新刮削", nil); err != nil {
+		writeScrapeStartErr(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"started": true})
@@ -335,41 +339,30 @@ func (s *Server) handleScrapeFolder(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if strings.TrimSpace(s.st.Config().ScrapeAPIKey) == "" {
-		writeErr(w, http.StatusPreconditionFailed, "请先在「设置 → 自动刮削」中填写 TMDB API Key")
+	if err := s.scrapePrecheck(); err != nil {
+		writeScrapeStartErr(w, err)
 		return
 	}
-	if s.scraping.Load() {
-		writeErr(w, http.StatusConflict, "已有刮削任务在进行中，请稍候")
-		return
-	}
-	libID := strings.TrimSpace(in.LibraryID)
-	var lib *store.Library
-	for _, l := range s.st.Config().Libraries {
-		if l.ID == libID {
-			ll := l
-			lib = &ll
-			break
-		}
-	}
+	lib := s.findLibrary(strings.TrimSpace(in.LibraryID))
 	if lib == nil {
 		writeErr(w, http.StatusNotFound, "未找到该目录所属的媒体库")
 		return
 	}
 	subName := strings.Trim(strings.TrimSpace(in.SubName), "/")
-	key := scrapeKeyForSubtree(*lib, subName)
+	key := strm.SubtreeRel(lib.LocalSubdir, subName)
 	if !dirHasStrm(filepath.Join(s.st.StrmDir(), filepath.FromSlash(key)), 4) {
 		writeErr(w, http.StatusBadRequest, "该目录还没有生成 STRM，请先点「生成STRM」")
 		return
 	}
-	if !s.startScrape([]store.Library{*lib}, key, false, "目录刮削") {
-		writeErr(w, http.StatusConflict, "已有刮削任务在进行中，请稍候")
+	if err := s.startScrape([]store.Library{*lib}, key, false, "目录刮削", nil); err != nil {
+		writeScrapeStartErr(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"started": true, "key": key})
 }
 
-// POST /api/scrape/cleanup  {key?: string, all?: bool}  删除本程序生成的 NFO/图片（不碰 TMM 或手工文件）
+// POST /api/scrape/cleanup  {key?: string, all?: bool, records_only?: bool}
+// 删除本程序生成的 NFO/图片（不碰 TMM 或手工文件）；records_only 只清空记录。
 func (s *Server) handleScrapeCleanup(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Key         string `json:"key"`
@@ -380,10 +373,12 @@ func (s *Server) handleScrapeCleanup(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if s.scraping.Load() {
+	// 用任务锁保证清理与刮削不会同时进行
+	if !s.scrapeMu.TryLock() {
 		writeErr(w, http.StatusConflict, "刮削任务进行中，请稍候再清理")
 		return
 	}
+	defer s.scrapeMu.Unlock()
 	if in.RecordsOnly {
 		n, err := s.st.ClearScrapes()
 		if err != nil {

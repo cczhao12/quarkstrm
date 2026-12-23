@@ -31,7 +31,6 @@ const (
 const maxImageBytes = 32 << 20
 
 var yearInNameRe = regexp.MustCompile(`(?:^|[^0-9])((?:19|20)[0-9]{2})(?:[^0-9]|$)`)
-var strictEpRe = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])(?:s[0-9]{1,2}[ ._-]*e[0-9]{1,3}|ep?[ ._-]?[0-9]{1,3})(?:[^a-z0-9]|$)|第[ ]*[0-9零〇一二两三四五六七八九十百]+[ ]*[集话話回期]`)
 
 // Engine 负责目录识别、TMDB 匹配、只补缺写入与清理。
 type Engine struct {
@@ -87,29 +86,31 @@ func listStrm(dir string) []string {
 }
 
 func collectStrm(dir string, depth, maxDepth int) []string {
-	out := listStrm(dir)
-	if depth >= maxDepth {
-		return out
-	}
 	ents, err := os.ReadDir(dir)
 	if err != nil {
-		return out
+		return nil
 	}
+	var out []string
 	for _, ent := range ents {
 		if ent.IsDir() {
-			out = append(out, collectStrm(filepath.Join(dir, ent.Name()), depth+1, maxDepth)...)
+			if depth < maxDepth {
+				out = append(out, collectStrm(filepath.Join(dir, ent.Name()), depth+1, maxDepth)...)
+			}
+			continue
+		}
+		if strings.EqualFold(filepath.Ext(ent.Name()), ".strm") {
+			out = append(out, filepath.Join(dir, ent.Name()))
 		}
 	}
 	sort.Strings(out)
 	return out
 }
 
-// anyEpisodeName 判断文件是否带明确的剧集标记（S01E01 / 第1集 / EP01 / E01）。
+// anyEpisodeName 判断文件是否带明确的剧集标记（S01E01 / 第1集 / EP01 等，与重命名共用同一套规则）。
 // 不用 rename.ParseEpisode 的纯数字兜底：电影文件名里的年份/编码数字不应被当成集数。
 func anyEpisodeName(files []string) bool {
 	for _, f := range files {
-		stem := strings.TrimSuffix(filepath.Base(f), filepath.Ext(f))
-		if strictEpRe.MatchString(stem) {
+		if rename.HasEpisodeMarker(f) {
 			return true
 		}
 	}
@@ -280,28 +281,10 @@ func buildTVCandidate(strmRoot, dir, key string, files []string) (candidate, boo
 
 // ---------- 文件读写 ----------
 
-func safeRel(root, rel string) (string, bool) {
-	clean := path.Clean("/" + strings.ReplaceAll(rel, "\\", "/"))
-	clean = strings.TrimPrefix(clean, "/")
-	if clean == "" || clean == "." || strings.HasPrefix(clean, "..") {
-		return "", false
-	}
-	abs := filepath.Join(root, filepath.FromSlash(clean))
-	rootClean := filepath.Clean(root) + string(os.PathSeparator)
-	if !strings.HasPrefix(filepath.Clean(abs)+string(os.PathSeparator), rootClean) {
-		return "", false
-	}
-	return abs, true
-}
-
-// writeIfMissing 只在目标文件不存在时写入；返回是否真的写入。已存在（如 TMM 生成）一律不覆盖。
-func (e *Engine) writeIfMissing(rel string, data []byte, rec *store.ScrapeRecord) (bool, error) {
+// writeNewFile 只在目标文件不存在时原子写入，并在成功时记入 rec.Files；已存在（如 TMM 生成）一律不覆盖。
+func (e *Engine) writeNewFile(abs, rel string, data []byte, rec *store.ScrapeRecord) (bool, error) {
 	if len(data) == 0 {
 		return false, errors.New("内容为空")
-	}
-	abs, ok := safeRel(e.StrmRoot, rel)
-	if !ok {
-		return false, errors.New("非法路径: " + rel)
 	}
 	if _, err := os.Stat(abs); err == nil {
 		return false, nil
@@ -324,23 +307,32 @@ func (e *Engine) writeIfMissing(rel string, data []byte, rec *store.ScrapeRecord
 	return true, nil
 }
 
+// writeIfMissing 只在相对路径 rel（相对 STRM 根目录）不存在时写入。
+func (e *Engine) writeIfMissing(rel string, data []byte, rec *store.ScrapeRecord) (bool, error) {
+	abs, ok := strm.SafeJoin(e.StrmRoot, rel)
+	if !ok {
+		return false, errors.New("非法路径: " + rel)
+	}
+	return e.writeNewFile(abs, rel, data, rec)
+}
+
 func (e *Engine) downloadImageCtx(ctx context.Context, relForErr, filePath string, rec *store.ScrapeRecord, warns *[]string) {
 	if filePath == "" {
 		return
 	}
-	abs, ok := safeRel(e.StrmRoot, relForErr)
+	abs, ok := strm.SafeJoin(e.StrmRoot, relForErr)
 	if !ok {
 		return
 	}
 	if _, err := os.Stat(abs); err == nil {
-		return
+		return // 已存在，不下载不覆盖
 	}
 	b, err := e.TMDB.Download(ctx, filePath, maxImageBytes)
 	if err != nil {
 		*warns = append(*warns, fmt.Sprintf("%s 下载失败: %v", path.Base(relForErr), err))
 		return
 	}
-	if _, err := e.writeIfMissing(relForErr, b, rec); err != nil {
+	if _, err := e.writeNewFile(abs, relForErr, b, rec); err != nil {
 		*warns = append(*warns, fmt.Sprintf("%s 写入失败: %v", path.Base(relForErr), err))
 	}
 }
@@ -348,7 +340,7 @@ func (e *Engine) downloadImageCtx(ctx context.Context, relForErr, filePath strin
 func (e *Engine) removeRecordFiles(rec *store.ScrapeRecord) int {
 	n := 0
 	for _, rel := range rec.Files {
-		abs, ok := safeRel(e.StrmRoot, rel)
+		abs, ok := strm.SafeJoin(e.StrmRoot, rel)
 		if !ok {
 			continue
 		}
@@ -394,14 +386,36 @@ func normTitle(s string) string {
 	return s
 }
 
-func year4(date string) string { return yearOf(date) }
-
 type resolved struct {
 	ID      int
 	Title   string
 	Year    string
 	Status  string // "" 表示成功
 	Message string
+	TV      *TVDetails    // 手动指定 ID 时已取到的详情，供 scrapeOne 复用，避免重复请求
+	Movie   *MovieDetails // 同上
+}
+
+// searchSample 是搜索候选的展示信息（剧集/电影共用同一套候选摘要格式）。
+type searchSample struct {
+	title string
+	date  string
+	id    int
+}
+
+func sampleTitles(items []searchSample) string {
+	var parts []string
+	for i, it := range items {
+		if i >= 3 {
+			break
+		}
+		if y := yearOf(it.date); y != "" {
+			parts = append(parts, fmt.Sprintf("%s (%s) #%d", it.title, y, it.id))
+		} else {
+			parts = append(parts, fmt.Sprintf("%s #%d", it.title, it.id))
+		}
+	}
+	return strings.Join(parts, "、")
 }
 
 func (e *Engine) resolveTV(ctx context.Context, c candidate, manualID int) resolved {
@@ -410,7 +424,7 @@ func (e *Engine) resolveTV(ctx context.Context, c candidate, manualID int) resol
 		if err != nil {
 			return resolved{ID: manualID, Status: StatusError, Message: "按指定 TMDB ID 获取剧集失败: " + err.Error()}
 		}
-		return resolved{ID: manualID, Title: d.Name, Year: yearOf(d.FirstAirDate)}
+		return resolved{ID: manualID, Title: d.Name, Year: yearOf(d.FirstAirDate), TV: d}
 	}
 	results, err := e.TMDB.SearchTV(ctx, c.Query, c.Year)
 	if err != nil {
@@ -432,7 +446,7 @@ func (e *Engine) resolveTV(ctx context.Context, c candidate, manualID int) resol
 	if c.Year != "" && len(exact) > 1 {
 		var byYear []TVSearchResult
 		for _, r := range exact {
-			if year4(r.FirstAirDate) == c.Year {
+			if yearOf(r.FirstAirDate) == c.Year {
 				byYear = append(byYear, r)
 			}
 		}
@@ -441,31 +455,19 @@ func (e *Engine) resolveTV(ctx context.Context, c candidate, manualID int) resol
 		}
 	}
 	if len(exact) == 1 {
-		return resolved{ID: exact[0].ID, Title: exact[0].Name, Year: year4(exact[0].FirstAirDate)}
+		return resolved{ID: exact[0].ID, Title: exact[0].Name, Year: yearOf(exact[0].FirstAirDate)}
 	}
 	if len(exact) == 0 && len(results) == 1 {
-		return resolved{ID: results[0].ID, Title: results[0].Name, Year: year4(results[0].FirstAirDate)}
+		return resolved{ID: results[0].ID, Title: results[0].Name, Year: yearOf(results[0].FirstAirDate)}
 	}
 	if len(results) == 0 {
 		return resolved{Status: StatusNotFound, Message: "TMDB 未搜索到「" + c.Query + "」，可手动指定 TMDB ID"}
 	}
-	return resolved{Status: StatusAmbiguous, Message: fmt.Sprintf("TMDB 返回 %d 个候选（%s），无法确定是哪一部，请手动指定 TMDB ID", len(results), sampleTitlesTV(results))}
-}
-
-func sampleTitlesTV(rs []TVSearchResult) string {
-	var parts []string
-	for i, r := range rs {
-		if i >= 3 {
-			break
-		}
-		y := year4(r.FirstAirDate)
-		if y != "" {
-			parts = append(parts, fmt.Sprintf("%s (%s) #%d", r.Name, y, r.ID))
-		} else {
-			parts = append(parts, fmt.Sprintf("%s #%d", r.Name, r.ID))
-		}
+	var samples []searchSample
+	for _, r := range results {
+		samples = append(samples, searchSample{title: r.Name, date: r.FirstAirDate, id: r.ID})
 	}
-	return strings.Join(parts, "、")
+	return resolved{Status: StatusAmbiguous, Message: fmt.Sprintf("TMDB 返回 %d 个候选（%s），无法确定是哪一部，请手动指定 TMDB ID", len(results), sampleTitles(samples))}
 }
 
 func (e *Engine) resolveMovie(ctx context.Context, c candidate, manualID int) resolved {
@@ -474,7 +476,7 @@ func (e *Engine) resolveMovie(ctx context.Context, c candidate, manualID int) re
 		if err != nil {
 			return resolved{ID: manualID, Status: StatusError, Message: "按指定 TMDB ID 获取电影失败: " + err.Error()}
 		}
-		return resolved{ID: manualID, Title: d.Title, Year: yearOf(d.ReleaseDate)}
+		return resolved{ID: manualID, Title: d.Title, Year: yearOf(d.ReleaseDate), Movie: d}
 	}
 	results, err := e.TMDB.SearchMovie(ctx, c.Query, c.Year)
 	if err != nil {
@@ -496,7 +498,7 @@ func (e *Engine) resolveMovie(ctx context.Context, c candidate, manualID int) re
 	if c.Year != "" && len(exact) > 1 {
 		var byYear []MovieSearchResult
 		for _, r := range exact {
-			if year4(r.ReleaseDate) == c.Year {
+			if yearOf(r.ReleaseDate) == c.Year {
 				byYear = append(byYear, r)
 			}
 		}
@@ -505,56 +507,25 @@ func (e *Engine) resolveMovie(ctx context.Context, c candidate, manualID int) re
 		}
 	}
 	if len(exact) == 1 {
-		return resolved{ID: exact[0].ID, Title: exact[0].Title, Year: year4(exact[0].ReleaseDate)}
+		return resolved{ID: exact[0].ID, Title: exact[0].Title, Year: yearOf(exact[0].ReleaseDate)}
 	}
 	if len(exact) == 0 && len(results) == 1 {
-		return resolved{ID: results[0].ID, Title: results[0].Title, Year: year4(results[0].ReleaseDate)}
+		return resolved{ID: results[0].ID, Title: results[0].Title, Year: yearOf(results[0].ReleaseDate)}
 	}
 	if len(results) == 0 {
 		return resolved{Status: StatusNotFound, Message: "TMDB 未搜索到「" + c.Query + "」，可手动指定 TMDB ID"}
 	}
-	return resolved{Status: StatusAmbiguous, Message: fmt.Sprintf("TMDB 返回 %d 个同名/近似候选（%s），无法确定是哪一部，请手动指定 TMDB ID", len(results), sampleTitlesMovie(results))}
-}
-
-func sampleTitlesMovie(rs []MovieSearchResult) string {
-	var parts []string
-	for i, r := range rs {
-		if i >= 3 {
-			break
-		}
-		y := year4(r.ReleaseDate)
-		if y != "" {
-			parts = append(parts, fmt.Sprintf("%s (%s) #%d", r.Title, y, r.ID))
-		} else {
-			parts = append(parts, fmt.Sprintf("%s #%d", r.Title, r.ID))
-		}
+	var samples []searchSample
+	for _, r := range results {
+		samples = append(samples, searchSample{title: r.Title, date: r.ReleaseDate, id: r.ID})
 	}
-	return strings.Join(parts, "、")
+	return resolved{Status: StatusAmbiguous, Message: fmt.Sprintf("TMDB 返回 %d 个同名/近似候选（%s），无法确定是哪一部，请手动指定 TMDB ID", len(results), sampleTitles(samples))}
 }
 
 // ---------- 刮削主流程 ----------
 
-type keyFilter func(key string) bool
-
-// RunLibrary 刮削一个媒体库的条目；onlyKey 非空时只处理该键或其子条目（仅补缺，不覆盖已有文件）。
-func (e *Engine) RunLibrary(ctx context.Context, lib store.Library, onlyKey string, force bool) []store.ScrapeRecord {
-	filter := keyFilter(func(string) bool { return true })
-	if onlyKey != "" {
-		filter = func(k string) bool { return k == onlyKey || strings.HasPrefix(k, onlyKey+"/") }
-	}
-	return e.run(ctx, []store.Library{lib}, filter, onlyKey, force)
-}
-
-// RunAll 刮削全部媒体库的条目。
+// RunAll 刮削给定媒体库的条目；onlyKey 非空时只处理该键或其子条目（仅补缺，不覆盖已有文件）。
 func (e *Engine) RunAll(ctx context.Context, libs []store.Library, onlyKey string, force bool) []store.ScrapeRecord {
-	filter := keyFilter(func(string) bool { return true })
-	if onlyKey != "" {
-		filter = func(k string) bool { return k == onlyKey || strings.HasPrefix(k, onlyKey+"/") }
-	}
-	return e.run(ctx, libs, filter, onlyKey, force)
-}
-
-func (e *Engine) run(ctx context.Context, libs []store.Library, filter keyFilter, onlyKey string, force bool) []store.ScrapeRecord {
 	var records []store.ScrapeRecord
 	for _, lib := range libs {
 		if ctx.Err() != nil {
@@ -565,7 +536,7 @@ func (e *Engine) run(ctx context.Context, libs []store.Library, filter keyFilter
 			if ctx.Err() != nil {
 				break
 			}
-			if !filter(c.Key) {
+			if onlyKey != "" && c.Key != onlyKey && !strings.HasPrefix(c.Key, onlyKey+"/") {
 				continue
 			}
 			rec := e.scrapeOne(ctx, c, force)
@@ -576,16 +547,13 @@ func (e *Engine) run(ctx context.Context, libs []store.Library, filter keyFilter
 }
 
 func (e *Engine) scrapeOne(ctx context.Context, c candidate, force bool) store.ScrapeRecord {
-	prev, hasPrev := e.St.GetScrape(c.Key)
+	prev, _ := e.St.GetScrape(c.Key)
 	rec := store.ScrapeRecord{
 		Key:      c.Key,
 		Kind:     c.Kind,
 		Query:    c.Query,
 		ManualID: prev.ManualID,
 		Files:    prev.Files,
-	}
-	if !hasPrev {
-		rec.Files = nil
 	}
 	if force {
 		e.removeRecordFiles(&rec)
@@ -622,11 +590,15 @@ func (e *Engine) scrapeOne(ctx context.Context, c candidate, force bool) store.S
 			rec.Message = res.Message
 			return finish()
 		}
-		d, err := e.TMDB.TVDetails(ctx, res.ID)
-		if err != nil {
-			rec.Status = StatusError
-			rec.Message = "获取剧集详情失败: " + err.Error()
-			return finish()
+		d := res.TV
+		if d == nil {
+			var err error
+			d, err = e.TMDB.TVDetails(ctx, res.ID)
+			if err != nil {
+				rec.Status = StatusError
+				rec.Message = "获取剧集详情失败: " + err.Error()
+				return finish()
+			}
 		}
 		rec.Title = d.Name
 		rec.Year = yearOf(d.FirstAirDate)
@@ -644,11 +616,15 @@ func (e *Engine) scrapeOne(ctx context.Context, c candidate, force bool) store.S
 			rec.Message = res.Message
 			return finish()
 		}
-		d, err := e.TMDB.MovieDetails(ctx, res.ID)
-		if err != nil {
-			rec.Status = StatusError
-			rec.Message = "获取电影详情失败: " + err.Error()
-			return finish()
+		d := res.Movie
+		if d == nil {
+			var err error
+			d, err = e.TMDB.MovieDetails(ctx, res.ID)
+			if err != nil {
+				rec.Status = StatusError
+				rec.Message = "获取电影详情失败: " + err.Error()
+				return finish()
+			}
 		}
 		rec.Title = d.Title
 		rec.Year = yearOf(d.ReleaseDate)
@@ -732,6 +708,7 @@ func (e *Engine) applyTV(ctx context.Context, c candidate, d *TVDetails, rec *st
 
 func (e *Engine) applyMovie(ctx context.Context, c candidate, d *MovieDetails, rec *store.ScrapeRecord, warns *[]string) string {
 	now := e.nowStr()
+	hadWarnBefore := len(*warns) // 只按本阶段新增的警告判“部分完成”，目录识别阶段的提醒（如多版本跳过）不算
 	stem := strings.TrimSuffix(filepath.Base(c.MovieStrm), filepath.Ext(c.MovieStrm))
 	if _, err := e.writeIfMissing(path.Join(c.DirRel, stem+".nfo"), BuildMovieNFO(d, now), rec); err != nil {
 		*warns = append(*warns, "写入电影 NFO 失败: "+err.Error())
@@ -741,7 +718,7 @@ func (e *Engine) applyMovie(ctx context.Context, c candidate, d *MovieDetails, r
 	if logo := pickLogo(d.Images.Logos); logo != "" {
 		e.downloadImageCtx(ctx, path.Join(c.DirRel, stem+"-clearlogo.png"), logo, rec, warns)
 	}
-	if len(*warns) > 0 {
+	if len(*warns) > hadWarnBefore {
 		return StatusPartial
 	}
 	return StatusOK

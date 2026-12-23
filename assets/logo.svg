@@ -1,0 +1,23 @@
+<svg viewBox="0 0 64 64" xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+  <defs>
+    <linearGradient id="qsb" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#3b82f6"/>
+      <stop offset=".55" stop-color="#4f46e5"/>
+      <stop offset="1" stop-color="#7c3aed"/>
+    </linearGradient>
+    <radialGradient id="qsh" cx=".22" cy=".12" r=".9">
+      <stop offset="0" stop-color="#fff" stop-opacity=".38"/>
+      <stop offset=".6" stop-color="#fff" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="qsf" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#fff"/>
+      <stop offset="1" stop-color="#dbe4ff"/>
+    </linearGradient>
+  </defs>
+  <rect width="64" height="64" rx="18" fill="url(#qsb)"/>
+  <rect width="64" height="64" rx="18" fill="url(#qsh)"/>
+  <rect x=".8" y=".8" width="62.4" height="62.4" rx="17.2" fill="none" stroke="#fff" stroke-opacity=".24" stroke-width="1.6"/>
+  <circle cx="29.5" cy="29.5" r="15.2" fill="none" stroke="url(#qsf)" stroke-width="7.2"/>
+  <path d="M27.2 23.9 36.9 29.5 27.2 35.1Z" fill="url(#qsf)" stroke="url(#qsf)" stroke-width="2.2" stroke-linejoin="round"/>
+  <path d="m40.6 40.6 9.2 9.2" fill="none" stroke="url(#qsf)" stroke-width="7.2" stroke-linecap="round"/>
+</svg>

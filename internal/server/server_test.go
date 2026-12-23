@@ -1254,3 +1254,67 @@ func TestScrapeRefreshAndFolderAPI(t *testing.T) {
 		t.Fatalf("refresh should keep manual id, got %d", rec2.ManualID)
 	}
 }
+
+func TestClearPlaysAndRenameHistory(t *testing.T) {
+	e := newTestEnv(t)
+	e.app.st.AddPlay(store.PlayRecord{Fid: "f1", Name: "第1集.mkv", Mode: "proxy", At: 100, Status: 206})
+	e.app.st.AddPlay(store.PlayRecord{Fid: "f2", Name: "第2集.mkv", Mode: "proxy", At: 200, Status: 206})
+	if err := e.app.st.AddRenameBatch(store.RenameBatch{ID: "b1", At: 100, Series: "某剧", Items: []store.RenameItem{{Fid: "a", OldName: "1", NewName: "E01", OK: true}}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.app.st.AddRenameBatch(store.RenameBatch{ID: "b2", At: 200, Series: "某剧2"}); err != nil {
+		t.Fatal(err)
+	}
+	code, res, _ := e.do("POST", "/api/plays/clear", map[string]any{}, nil)
+	if code != 200 || res["ok"] != true || res["cleared"] != float64(2) {
+		t.Fatalf("clear plays = %d %v", code, res)
+	}
+	if got := e.app.st.Plays(); len(got) != 0 {
+		t.Fatalf("plays should be empty, got %v", got)
+	}
+	code, res, _ = e.do("POST", "/api/rename/history/clear", map[string]any{}, nil)
+	if code != 200 || res["ok"] != true || res["cleared"] != float64(2) {
+		t.Fatalf("clear renames = %d %v", code, res)
+	}
+	if got := e.app.st.Renames(); len(got) != 0 {
+		t.Fatalf("renames should be empty, got %v", got)
+	}
+	// 再清一次返回 0
+	if code, res, _ = e.do("POST", "/api/plays/clear", map[string]any{}, nil); code != 200 || res["cleared"] != float64(0) {
+		t.Fatalf("clear empty plays = %d %v", code, res)
+	}
+	if code, res, _ = e.do("POST", "/api/rename/history/clear", map[string]any{}, nil); code != 200 || res["cleared"] != float64(0) {
+		t.Fatalf("clear empty renames = %d %v", code, res)
+	}
+}
+
+func TestConfigPartialUpdate(t *testing.T) {
+	e := newTestEnv(t)
+	// 先保存基础地址与 302 直连
+	if code, res, _ := e.do("PUT", "/api/config", map[string]any{
+		"public_base_url": "http://192.168.6.4:28090/", "play_mode": "redirect", "scan_interval_min": 15,
+	}, nil); code != 200 || res["public_base_url"] != "http://192.168.6.4:28090" || res["play_mode"] != "redirect" {
+		t.Fatalf("save base config = %d %v", code, res)
+	}
+	// 只保存自动刮削字段：未提交的字段保持不变，不会被重置
+	code, res, _ := e.do("PUT", "/api/config", map[string]any{
+		"scrape_enabled": true, "scrape_proxy": "http://127.0.0.1:7890",
+	}, nil)
+	if code != 200 || res["public_base_url"] != "http://192.168.6.4:28090" || res["play_mode"] != "redirect" ||
+		res["scan_interval_min"] != float64(15) || res["scrape_enabled"] != true {
+		t.Fatalf("partial update should keep other fields: %d %v", code, res)
+	}
+	// 只清除 Key 也不影响其它字段
+	if code, res, _ = e.do("PUT", "/api/config", map[string]any{"scrape_clear_key": true}, nil); code != 200 ||
+		res["public_base_url"] != "http://192.168.6.4:28090" || res["scrape_proxy"] != "http://127.0.0.1:7890" {
+		t.Fatalf("clear key should keep other fields: %d %v", code, res)
+	}
+	// 显式传空的基础地址仍然允许清空
+	if code, res, _ = e.do("PUT", "/api/config", map[string]any{"public_base_url": ""}, nil); code != 200 || res["public_base_url"] != "" {
+		t.Fatalf("explicit empty base url = %d %v", code, res)
+	}
+	// 非法播放方式仍会被拒绝
+	if code, _, _ := e.do("PUT", "/api/config", map[string]any{"play_mode": "bad"}, nil); code != 400 {
+		t.Fatalf("invalid play mode should be 400, got %d", code)
+	}
+}

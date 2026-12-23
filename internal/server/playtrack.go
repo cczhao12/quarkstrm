@@ -35,7 +35,6 @@ type playSession struct {
 	mode         string
 	ua           string
 	atMS         int64
-	startedAt    time.Time
 	lastActivity time.Time
 	completed    bool
 	completedAt  time.Time
@@ -85,7 +84,6 @@ func (s *Server) beginPlay(r *http.Request, fid, name, mode string, status int, 
 		mode:         mode,
 		ua:           ua,
 		atMS:         at,
-		startedAt:    now,
 		lastActivity: now,
 		total:        total,
 	}
@@ -138,7 +136,6 @@ func (s *Server) adoptPersistedPlayLocked(fid string, now time.Time) *playSessio
 			mode:         rec.Mode,
 			ua:           rec.UA,
 			atMS:         rec.At,
-			startedAt:    at,
 			lastActivity: at,
 			completed:    rec.Completed,
 		}

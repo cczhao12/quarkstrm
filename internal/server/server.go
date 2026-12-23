@@ -178,7 +178,9 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/rename/preview", s.handleRenamePreview)
 	s.mux.HandleFunc("POST /api/rename/apply", s.handleRenameApply)
 	s.mux.HandleFunc("GET /api/rename/history", s.handleRenameHistory)
+	s.mux.HandleFunc("POST /api/rename/history/clear", s.handleRenameHistoryClear)
 	s.mux.HandleFunc("POST /api/rename/undo", s.handleRenameUndo)
+	s.mux.HandleFunc("POST /api/plays/clear", s.handlePlaysClear)
 
 	// 内置刮削（TMDB 免费 API；自动刮削默认关闭）
 	s.mux.HandleFunc("GET /api/scrape", s.handleScrapeState)

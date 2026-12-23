@@ -55,6 +55,15 @@ func (e *APIError) Error() string {
 	return fmt.Sprintf("夸克接口错误 (status=%d, code=%d)", e.Status, e.Code)
 }
 
+// IsAuthError 判断错误是否属于登录态失效：未设置 Cookie、Unauthorized，或上游业务错误提示需要登录。
+func IsAuthError(err error) bool {
+	if errors.Is(err, ErrNoCookie) || errors.Is(err, ErrUnauthorized) {
+		return true
+	}
+	var ae *APIError
+	return errors.As(err, &ae) && strings.Contains(ae.Message, "登录")
+}
+
 // Endpoints 允许覆盖接口域名（测试时指向 mock 服务）。
 type Endpoints struct {
 	PC  string
