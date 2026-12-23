@@ -66,11 +66,15 @@ func (t *TMDB) SetEndpoints(apiBase, imgBase string) {
 }
 
 func (t *TMDB) getJSON(ctx context.Context, path string, q url.Values, out any) error {
+	return t.getJSONLang(ctx, path, q, "zh-CN", out)
+}
+
+func (t *TMDB) getJSONLang(ctx context.Context, path string, q url.Values, lang string, out any) error {
 	if q == nil {
 		q = url.Values{}
 	}
 	q.Set("api_key", t.apiKey)
-	q.Set("language", "zh-CN")
+	q.Set("language", lang)
 	u := t.apiBase + path + "?" + q.Encode()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
@@ -126,6 +130,19 @@ func (t *TMDB) Download(ctx context.Context, filePath string, maxBytes int64) ([
 		return nil, errors.New("图片内容为空")
 	}
 	return b, nil
+}
+
+type videoInfo struct {
+	Key      string `json:"key"`
+	Site     string `json:"site"`
+	Type     string `json:"type"`
+	Name     string `json:"name"`
+	Official bool   `json:"official"`
+	ISO6391  string `json:"iso_639_1"`
+}
+
+type videoList struct {
+	Results []videoInfo `json:"results"`
 }
 
 // ---------- 通用类型 ----------
@@ -295,14 +312,21 @@ type TVDetails struct {
 	Keywords struct {
 		Results []named `json:"results"`
 	} `json:"keywords"`
+	Videos       videoList `json:"videos"`
+	EnglishTitle string    `json:"-"` // en-US 名称，仅当与中文名不同时填写
 }
 
 func (t *TMDB) TVDetails(ctx context.Context, id int) (*TVDetails, error) {
+	return t.TVDetailsIn(ctx, id, "zh-CN")
+}
+
+// TVDetailsIn 按指定语言获取剧集详情（en-US 用于补齐分集缺失的标题/简介与英文标题）。
+func (t *TMDB) TVDetailsIn(ctx context.Context, id int, lang string) (*TVDetails, error) {
 	q := url.Values{}
-	q.Set("append_to_response", "credits,aggregate_credits,external_ids,content_ratings,images,keywords")
+	q.Set("append_to_response", "credits,aggregate_credits,external_ids,content_ratings,images,keywords,videos")
 	q.Set("include_image_language", "zh,en,null")
 	var out TVDetails
-	if err := t.getJSON(ctx, "/tv/"+strconv.Itoa(id), q, &out); err != nil {
+	if err := t.getJSONLang(ctx, "/tv/"+strconv.Itoa(id), q, lang, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil
@@ -321,6 +345,7 @@ type Episode struct {
 	VoteAverage   float64      `json:"vote_average"`
 	VoteCount     int          `json:"vote_count"`
 	Crew          []crewMember `json:"crew"`
+	EnglishTitle  string       `json:"-"` // en-US 分集名，仅当与最终标题不同时填写
 }
 
 // SeasonDetails 是 /tv/{id}/season/{n} 的响应。
@@ -335,9 +360,14 @@ type SeasonDetails struct {
 }
 
 func (t *TMDB) SeasonDetails(ctx context.Context, id, season int) (*SeasonDetails, error) {
+	return t.SeasonDetailsIn(ctx, id, season, "zh-CN")
+}
+
+// SeasonDetailsIn 按指定语言获取季详情。
+func (t *TMDB) SeasonDetailsIn(ctx context.Context, id, season int, lang string) (*SeasonDetails, error) {
 	var out SeasonDetails
 	path := "/tv/" + strconv.Itoa(id) + "/season/" + strconv.Itoa(season)
-	if err := t.getJSON(ctx, path, nil, &out); err != nil {
+	if err := t.getJSONLang(ctx, path, nil, lang, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil
@@ -385,14 +415,21 @@ type MovieDetails struct {
 	Images struct {
 		Logos []imageInfo `json:"logos"`
 	} `json:"images"`
+	Videos       videoList `json:"videos"`
+	EnglishTitle string    `json:"-"` // en-US 片名，仅当与中文名不同时填写
 }
 
 func (t *TMDB) MovieDetails(ctx context.Context, id int) (*MovieDetails, error) {
+	return t.MovieDetailsIn(ctx, id, "zh-CN")
+}
+
+// MovieDetailsIn 按指定语言获取电影详情。
+func (t *TMDB) MovieDetailsIn(ctx context.Context, id int, lang string) (*MovieDetails, error) {
 	q := url.Values{}
-	q.Set("append_to_response", "credits,keywords,release_dates,images,external_ids")
+	q.Set("append_to_response", "credits,keywords,release_dates,images,external_ids,videos")
 	q.Set("include_image_language", "zh,en,null")
 	var out MovieDetails
-	if err := t.getJSON(ctx, "/movie/"+strconv.Itoa(id), q, &out); err != nil {
+	if err := t.getJSONLang(ctx, "/movie/"+strconv.Itoa(id), q, lang, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil

@@ -42,9 +42,14 @@ func fakeTMDB(t *testing.T) (*httptest.Server, *TMDB) {
 		}
 	})
 	mux.HandleFunc("/3/tv/300451", func(w http.ResponseWriter, r *http.Request) {
+		lang := r.URL.Query().Get("language")
+		name, overview := "疾风劲草", "剧情简介"
+		if lang == "en-US" {
+			name, overview = "Clandestine Mission", "English overview"
+		}
 		writeJSON(w, map[string]any{
-			"id": 300451, "name": "疾风劲草", "original_name": "Clandestine Mission",
-			"overview": "剧情简介", "tagline": "", "vote_average": 6.78, "vote_count": 4,
+			"id": 300451, "name": name, "original_name": "Clandestine Mission",
+			"overview": overview, "tagline": "", "vote_average": 6.78, "vote_count": 4,
 			"first_air_date": "2026-12-04", "status": "Ended",
 			"poster_path": "/poster.jpg", "backdrop_path": "/backdrop.jpg",
 			"episode_run_time":     []int{42},
@@ -60,20 +65,34 @@ func fakeTMDB(t *testing.T) (*httptest.Server, *TMDB) {
 				"cast": []map[string]any{
 					{"id": 1353688, "name": "郭京飞", "profile_path": "/g.jpg", "roles": []map[string]any{{"character": "Yuan Jun"}}},
 				},
-				"crew": []map[string]any{{"id": 1399721, "name": "郑晓龙", "job": "Director"}},
+				"crew": []map[string]any{{"id": 1399721, "name": "郑晓龙", "job": "Director", "profile_path": "/director.jpg"}},
 			},
 			"credits":         map[string]any{"cast": []any{}, "crew": []any{}},
 			"content_ratings": map[string]any{"results": []map[string]any{{"iso_3166_1": "US", "rating": "TV-14"}}},
 			"images":          map[string]any{"logos": []map[string]any{{"file_path": "/logo_en.png", "iso_639_1": "en"}, {"file_path": "/logo_zh.png", "iso_639_1": "zh"}}},
 			"keywords":        map[string]any{"results": []map[string]any{{"name": "悬疑"}}},
+			"videos": map[string]any{"results": []map[string]any{
+				{"key": "teaser1", "site": "YouTube", "type": "Teaser", "official": false},
+				{"key": "trailer1", "site": "YouTube", "type": "Trailer", "official": true},
+			}},
 		})
 	})
 	mux.HandleFunc("/3/tv/300451/season/1", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("language") == "en-US" {
+			writeJSON(w, map[string]any{
+				"season_number": 1, "name": "Season 1",
+				"episodes": []map[string]any{
+					{"id": 6522796, "episode_number": 1, "name": "Episode 1", "overview": "English episode 1 overview"},
+					{"id": 6522797, "episode_number": 2, "name": "Episode 2", "overview": "English episode 2 overview"},
+				},
+			})
+			return
+		}
 		writeJSON(w, map[string]any{
 			"season_number": 1, "name": "第 1 季", "poster_path": "/season1.jpg",
 			"episodes": []map[string]any{
-				{"id": 6522796, "episode_number": 1, "season_number": 1, "name": "第一集", "overview": "第一集简介", "air_date": "2026-12-04", "still_path": "/e1.jpg", "runtime": 42, "crew": []map[string]any{{"id": 1399721, "name": "郑晓龙", "job": "Director"}}},
-				{"id": 6522797, "episode_number": 2, "season_number": 1, "name": "第二集", "overview": "第二集简介", "air_date": "2026-12-05", "still_path": "/e2.jpg", "runtime": 43},
+				{"id": 6522796, "episode_number": 1, "season_number": 1, "name": "第一集", "overview": "第一集简介", "air_date": "2026-12-04", "still_path": "/e1.jpg", "runtime": 42, "vote_average": 8.26, "vote_count": 12, "crew": []map[string]any{{"id": 1399721, "name": "郑晓龙", "job": "Director"}}},
+				{"id": 6522797, "episode_number": 2, "season_number": 1, "name": "", "overview": "", "air_date": "2026-12-05", "still_path": "/e2.jpg", "runtime": 43},
 			},
 		})
 	})
@@ -222,7 +241,10 @@ func TestScrapeTVOnlyFillMissing(t *testing.T) {
 		"https://image.tmdb.org/t/p/original/logo_zh.png",
 		`<thumb aspect="poster" season="1" type="season">https://image.tmdb.org/t/p/original/season1.jpg</thumb>`,
 		"<country>中国</country>", "<studio>Youku</studio>", "<genre>剧情</genre>",
-		"<episodeguide>",
+		"<episodeguide>", "<english_title>Clandestine Mission</english_title>",
+		"<trailer>https://www.youtube.com/watch?v=trailer1</trailer>",
+		`<role subrole="Director">DIRECTOR</role>`, "https://image.tmdb.org/t/p/h632/director.jpg",
+		"https://www.themoviedb.org/person/1399721",
 	} {
 		if !strings.Contains(tvNFO, want) {
 			t.Errorf("tvshow.nfo 缺少 %q\n%s", want, tvNFO)
@@ -235,14 +257,21 @@ func TestScrapeTVOnlyFillMissing(t *testing.T) {
 	for _, want := range []string{
 		"<episodedetails>", "<title>第一集</title>", "<showtitle>疾风劲草</showtitle>",
 		"<season>1</season>", "<episode>1</episode>", "https://image.tmdb.org/t/p/original/e1.jpg",
-		`<uniqueid default="true" type="tmdb">6522796</uniqueid>`, "<name>郭京飞</name>", "郑晓龙",
+		`<uniqueid default="true" type="tmdb">6522796</uniqueid>`, "<id>6522796</id>", "<name>郭京飞</name>", "郑晓龙",
+		"<english_title>Episode 1</english_title>", `<role subrole="Director">DIRECTOR</role>`,
+		`<rating default="true" max="10" name="themoviedb">`, "<value>8.3</value>", "<votes>12</votes>",
+		"<plot>第一集简介</plot>",
 	} {
 		if !strings.Contains(ep1, want) {
 			t.Errorf("单集 NFO 缺少 %q\n%s", want, ep1)
 		}
 	}
-	if strings.Contains(ep1, "<ratings><rating") {
-		t.Errorf("单集不应写入评分")
+	// zh-CN 分集标题/简介为空时用 en-US 回退
+	ep2 := readFile(t, filepath.Join(dir, "疾风劲草.S01E02.nfo"))
+	for _, want := range []string{"<title>Episode 2</title>", "<plot>English episode 2 overview</plot>"} {
+		if !strings.Contains(ep2, want) {
+			t.Errorf("zh-CN 为空时应用 en-US 回退，缺少 %q\n%s", want, ep2)
+		}
 	}
 	for _, f := range []string{"backdrop.jpg", "clearlogo.png", "season01-poster.jpg", "疾风劲草.S01E01.jpg", "疾风劲草.S01E02.jpg"} {
 		if _, err := os.Stat(filepath.Join(dir, f)); err != nil {
@@ -264,6 +293,44 @@ func TestScrapeTVOnlyFillMissing(t *testing.T) {
 	saved, ok := st.GetScrape("TV/疾风劲草")
 	if !ok || len(saved.Files) == 0 {
 		t.Fatalf("记录未持久化: %+v", saved)
+	}
+}
+
+func TestScrapeUpgradesOwnOldNFOButKeepsTMM(t *testing.T) {
+	eng, _, root := newTestEngine(t)
+	dir := filepath.Join(root, "TV", "疾风劲草")
+	writeFile(t, filepath.Join(dir, "疾风劲草.S01E01.strm"), "http://x/1\n")
+	// 本程序 v0.1.20 的旧格式 NFO：应原地升级
+	writeFile(t, filepath.Join(dir, "tvshow.nfo"), "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!--generated by QuarkStrm-->\n<tvshow><title>OLD</title></tvshow>\n")
+	// TMM 生成的单集 NFO：不得覆盖
+	tmm := "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!--created by tinyMediaManager-->\n<episodedetails><title>TMM-KEEP</title></episodedetails>\n"
+	writeFile(t, filepath.Join(dir, "疾风劲草.S01E01.nfo"), tmm)
+
+	recs := eng.RunAll(context.Background(), []store.Library{{LocalSubdir: "TV"}}, "", false)
+	if len(recs) != 1 || recs[0].Status != StatusOK {
+		t.Fatalf("刮削结果异常: %+v", recs)
+	}
+	tvNFO := readFile(t, filepath.Join(dir, "tvshow.nfo"))
+	if !strings.Contains(tvNFO, nfoFormatMarker) || !strings.Contains(tvNFO, "<title>疾风劲草</title>") {
+		t.Fatalf("旧格式 tvshow.nfo 未被升级:\n%s", tvNFO)
+	}
+	if got := readFile(t, filepath.Join(dir, "疾风劲草.S01E01.nfo")); got != tmm {
+		t.Fatalf("TMM 生成的分集 NFO 被覆盖:\n%s", got)
+	}
+	hasTV, hasEp := false, false
+	for _, f := range recs[0].Files {
+		if strings.HasSuffix(f, "/tvshow.nfo") {
+			hasTV = true
+		}
+		if strings.HasSuffix(f, "/疾风劲草.S01E01.nfo") {
+			hasEp = true
+		}
+	}
+	if !hasTV {
+		t.Errorf("升级后的 tvshow.nfo 应记入生成文件: %v", recs[0].Files)
+	}
+	if hasEp {
+		t.Errorf("TMM 的 NFO 不应记入生成文件: %v", recs[0].Files)
 	}
 }
 
