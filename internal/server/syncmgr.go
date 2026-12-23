@@ -37,7 +37,7 @@ func (s *Server) doScan(ctx context.Context, lib store.Library, force bool, base
 		}
 		return nil
 	})
-	// 仅在 STRM 有增删改且刮削模块已开启时，后台自动补齐缺失的元数据
+	// 仅在 STRM 有增删改且自动刮削已开启时，后台自动补齐缺失的元数据
 	if sum.Error == "" && sum.Added+sum.Updated+sum.Removed > 0 {
 		s.triggerScrape(lib, "")
 	}

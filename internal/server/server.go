@@ -180,10 +180,12 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/rename/history", s.handleRenameHistory)
 	s.mux.HandleFunc("POST /api/rename/undo", s.handleRenameUndo)
 
-	// 可选刮削模块（TMDB）
+	// 内置刮削（TMDB 免费 API；自动刮削默认关闭）
 	s.mux.HandleFunc("GET /api/scrape", s.handleScrapeState)
 	s.mux.HandleFunc("POST /api/scrape/run", s.handleScrapeRun)
 	s.mux.HandleFunc("POST /api/scrape/match", s.handleScrapeMatch)
+	s.mux.HandleFunc("POST /api/scrape/refresh", s.handleScrapeRefresh)
+	s.mux.HandleFunc("POST /api/scrape/folder", s.handleScrapeFolder)
 	s.mux.HandleFunc("POST /api/scrape/cleanup", s.handleScrapeCleanup)
 
 	// Jellyfin / 播放器端点（靠签名鉴权）

@@ -1170,3 +1170,78 @@ func TestScrapeConfigAndAPI(t *testing.T) {
 		t.Fatalf("scrape run without key should be 412, got %d", code)
 	}
 }
+
+func TestScrapeRefreshAndFolderAPI(t *testing.T) {
+	e := newTestEnv(t)
+	// 未配置 Key
+	if code, _, _ := e.do("POST", "/api/scrape/refresh", map[string]any{"key": "test/x"}, nil); code != http.StatusPreconditionFailed {
+		t.Fatalf("refresh without key should be 412, got %d", code)
+	}
+	if code, _, _ := e.do("POST", "/api/scrape/folder", map[string]any{"library_id": "x", "sub_name": "某剧"}, nil); code != http.StatusPreconditionFailed {
+		t.Fatalf("folder without key should be 412, got %d", code)
+	}
+	if code, _, _ := e.do("PUT", "/api/config", map[string]any{
+		"public_base_url": e.baseURL, "play_mode": "proxy", "scan_interval_min": 30,
+		"scrape_api_key": "secret-tmdb-key", "scrape_proxy": "http://127.0.0.1:1",
+	}, nil); code != 200 {
+		t.Fatalf("put config = %d", code)
+	}
+	// 参数校验
+	if code, _, _ := e.do("POST", "/api/scrape/refresh", map[string]any{}, nil); code != 400 {
+		t.Fatalf("refresh without key should be 400, got %d", code)
+	}
+	if code, _, _ := e.do("POST", "/api/scrape/refresh", map[string]any{"key": "Other/不存在"}, nil); code != 404 {
+		t.Fatalf("refresh unknown lib should be 404, got %d", code)
+	}
+	if code, _, _ := e.do("POST", "/api/scrape/folder", map[string]any{"library_id": "no-such", "sub_name": "某剧"}, nil); code != 404 {
+		t.Fatalf("folder unknown lib should be 404, got %d", code)
+	}
+	// 添加媒体库 test：未生成 STRM 的目录应提示先生成
+	const libID = "testlib"
+	if err := e.app.st.Update(func(c *store.Config) error {
+		c.Libraries = append(c.Libraries, store.Library{ID: libID, Name: "test", LocalSubdir: "test", RemoteFID: "d1"})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, _ := e.do("POST", "/api/scrape/folder", map[string]any{"library_id": libID, "sub_name": "心诉"}, nil); code != 400 {
+		t.Fatalf("folder without strm should be 400, got %d", code)
+	}
+	subDir := filepath.Join(e.app.st.StrmDir(), "test", "心诉")
+	if err := os.MkdirAll(subDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(subDir, "心诉.S01E01.strm"), []byte("http://x/1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// 目录有 STRM 时可以启动；代理指向不可达地址让后台请求立即失败，避免测试触网
+	code, res, _ := e.do("POST", "/api/scrape/folder", map[string]any{"library_id": libID, "sub_name": "心诉"}, nil)
+	if code != 200 || res["key"] != "test/心诉" || res["started"] != true {
+		t.Fatalf("folder scrape = %d %v", code, res)
+	}
+	deadline := time.Now().Add(8 * time.Second)
+	for e.app.scraping.Load() && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	// 记录存在后，重新刮削应能启动
+	rec, ok := e.app.st.GetScrape("test/心诉")
+	if !ok {
+		t.Fatalf("folder scrape should persist record")
+	}
+	rec.ManualID = 12345
+	if err := e.app.st.PutScrape(rec); err != nil {
+		t.Fatal(err)
+	}
+	code, res, _ = e.do("POST", "/api/scrape/refresh", map[string]any{"key": "test/心诉"}, nil)
+	if code != 200 || res["started"] != true {
+		t.Fatalf("refresh = %d %v", code, res)
+	}
+	deadline = time.Now().Add(8 * time.Second)
+	for e.app.scraping.Load() && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	// 重新刮削不改变手动指定的 ID
+	if rec2, _ := e.app.st.GetScrape("test/心诉"); rec2.ManualID != 12345 {
+		t.Fatalf("refresh should keep manual id, got %d", rec2.ManualID)
+	}
+}

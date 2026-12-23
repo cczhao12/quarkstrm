@@ -7,6 +7,8 @@ import (
 	"log"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -97,7 +99,7 @@ func (s *Server) startScrape(libs []store.Library, onlyKey string, force bool, r
 	return true
 }
 
-// triggerScrape 在 STRM 发生变化后自动刮削（仅当刮削模块已开启并填写了 Key）。
+// triggerScrape 在 STRM 发生变化后自动刮削（仅当自动刮削已开启并填写了 Key）。
 func (s *Server) triggerScrape(lib store.Library, onlyKey string) {
 	cfg := s.st.Config()
 	if !cfg.ScrapeEnabled || strings.TrimSpace(cfg.ScrapeAPIKey) == "" {
@@ -265,6 +267,106 @@ func (s *Server) handleScrapeMatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"started": true})
+}
+
+// POST /api/scrape/refresh  {key}  按当前匹配（自动或手动指定的 TMDB ID）重新刮削该目录
+func (s *Server) handleScrapeRefresh(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Key string `json:"key"`
+	}
+	if err := readJSON(r, &in); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	key := strings.TrimSpace(in.Key)
+	if key == "" {
+		writeErr(w, http.StatusBadRequest, "缺少目录标识")
+		return
+	}
+	if strings.TrimSpace(s.st.Config().ScrapeAPIKey) == "" {
+		writeErr(w, http.StatusPreconditionFailed, "请先在「设置 → 自动刮削」中填写 TMDB API Key")
+		return
+	}
+	if s.scraping.Load() {
+		writeErr(w, http.StatusConflict, "已有刮削任务在进行中，请稍候")
+		return
+	}
+	lib := s.libForScrapeKey(key)
+	if lib == nil {
+		writeErr(w, http.StatusNotFound, "未找到该目录所属的媒体库")
+		return
+	}
+	if !s.startScrape([]store.Library{*lib}, key, true, "重新刮削") {
+		writeErr(w, http.StatusConflict, "已有刮削任务在进行中，请稍候")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"started": true})
+}
+
+// dirHasStrm 判断目录（含最多 depth 层子目录）内是否存在 .strm 文件。
+func dirHasStrm(dir string, depth int) bool {
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		return false
+	}
+	for _, ent := range ents {
+		if !ent.IsDir() && strings.EqualFold(filepath.Ext(ent.Name()), ".strm") {
+			return true
+		}
+	}
+	if depth <= 0 {
+		return false
+	}
+	for _, ent := range ents {
+		if ent.IsDir() && dirHasStrm(filepath.Join(dir, ent.Name()), depth-1) {
+			return true
+		}
+	}
+	return false
+}
+
+// POST /api/scrape/folder  {library_id, sub_name?}  手动刮削网盘某个文件夹对应的本地 STRM 目录
+func (s *Server) handleScrapeFolder(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		LibraryID string `json:"library_id"`
+		SubName   string `json:"sub_name"`
+	}
+	if err := readJSON(r, &in); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if strings.TrimSpace(s.st.Config().ScrapeAPIKey) == "" {
+		writeErr(w, http.StatusPreconditionFailed, "请先在「设置 → 自动刮削」中填写 TMDB API Key")
+		return
+	}
+	if s.scraping.Load() {
+		writeErr(w, http.StatusConflict, "已有刮削任务在进行中，请稍候")
+		return
+	}
+	libID := strings.TrimSpace(in.LibraryID)
+	var lib *store.Library
+	for _, l := range s.st.Config().Libraries {
+		if l.ID == libID {
+			ll := l
+			lib = &ll
+			break
+		}
+	}
+	if lib == nil {
+		writeErr(w, http.StatusNotFound, "未找到该目录所属的媒体库")
+		return
+	}
+	subName := strings.Trim(strings.TrimSpace(in.SubName), "/")
+	key := scrapeKeyForSubtree(*lib, subName)
+	if !dirHasStrm(filepath.Join(s.st.StrmDir(), filepath.FromSlash(key)), 4) {
+		writeErr(w, http.StatusBadRequest, "该目录还没有生成 STRM，请先点「生成STRM」")
+		return
+	}
+	if !s.startScrape([]store.Library{*lib}, key, false, "目录刮削") {
+		writeErr(w, http.StatusConflict, "已有刮削任务在进行中，请稍候")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"started": true, "key": key})
 }
 
 // POST /api/scrape/cleanup  {key?: string, all?: bool}  删除本程序生成的 NFO/图片（不碰 TMM 或手工文件）

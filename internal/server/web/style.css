@@ -140,7 +140,7 @@ svg{flex-shrink:0}
 .input,.select,.textarea{width:100%;background:var(--panel-2);border:1px solid var(--line);border-radius:10px;
   padding:9px 12px;outline:none;transition:border-color .15s,box-shadow .15s}
 .input:focus,.select:focus,.textarea:focus{border-color:var(--brand);box-shadow:0 0 0 3px var(--brand-soft);background:var(--panel)}
-.textarea{min-height:96px;resize:vertical;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12.5px}
+.textarea{min-height:48px;resize:vertical;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12.5px}
 .input.sm{padding:5px 9px;font-size:13px;border-radius:8px}
 .hint{font-size:12.5px;color:var(--muted)}
 .err-box{background:var(--danger-soft);color:var(--danger);border-radius:10px;padding:9px 12px;font-size:13px;margin-top:10px}
@@ -295,3 +295,29 @@ th.sortable.active{color:var(--brand)}
 .table.compact .t-actions .btn.sm svg{width:14px;height:14px}
 .table.compact input[type=checkbox]{width:16px;height:16px;vertical-align:-2px}
 .table.compact .badge{padding:2px 7px;font-size:12px}
+/* ---------- 刮削结果折叠列表 ---------- */
+.scrape-scroll{max-height:560px;overflow-y:auto;overflow-x:auto}
+.scrape-scroll thead th{position:sticky;top:0;z-index:2;background:var(--panel)}
+.scrape-row{cursor:pointer}
+.scrape-dir{display:flex;align-items:center;gap:8px}
+.scrape-dir > div{min-width:0}
+.scrape-detail td{background:var(--panel-2);padding:10px 14px 12px 20px}
+.scrape-detail-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px 24px;font-size:13px}
+.scrape-detail-grid > div,.scrape-detail-msg{display:flex;gap:8px;align-items:baseline}
+.scrape-detail .k,.scrape-detail-msg .k{color:var(--muted);font-size:12px;flex:0 0 auto;min-width:56px}
+.scrape-detail-msg{margin-top:6px;font-size:13px}
+.scrape-detail code{word-break:break-all}
+/* 刮削结果表：固定列宽 + 表头右边缘拖动调整列宽 */
+.scrape-table{table-layout:fixed}
+.scrape-table thead th{position:relative}
+.scrape-table td{word-break:break-word;overflow-wrap:anywhere}
+.col-resizer{position:absolute;top:0;right:0;width:8px;height:100%;cursor:col-resize;z-index:4;touch-action:none}
+.col-resizer:hover,.col-resizing .col-resizer:active{background:linear-gradient(90deg,transparent,rgba(37,99,235,.35))}
+body.col-resizing,body.col-resizing *{cursor:col-resize !important;user-select:none !important}
+/* 紧凑提示卡（未配置 Key / 自动刮削未开启等）：全宽，纵向压缩到原高度的一半左右 */
+.notice-compact{padding:9px 16px}
+.notice-compact .notice-head{display:flex;align-items:center;gap:10px}
+.notice-compact .notice-head h2{font-size:15px}
+.notice-compact .notice-body{display:flex;align-items:center;justify-content:space-between;gap:16px;margin-top:5px}
+.notice-compact .notice-body .hint{line-height:1.5;min-width:0}
+.notice-compact .notice-body .btn{flex:0 0 auto}
