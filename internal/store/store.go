@@ -81,12 +81,13 @@ type ManifestEntry struct {
 
 // PlayRecord 是最近播放记录。
 type PlayRecord struct {
-	Fid    string `json:"fid"`
-	Name   string `json:"name"`
-	Mode   string `json:"mode"`
-	UA     string `json:"ua,omitempty"`
-	At     int64  `json:"at"`
-	Status int    `json:"status"`
+	Fid       string `json:"fid"`
+	Name      string `json:"name"`
+	Mode      string `json:"mode"`
+	UA        string `json:"ua,omitempty"`
+	At        int64  `json:"at"`
+	Status    int    `json:"status"`
+	Completed bool   `json:"completed,omitempty"`
 }
 
 // State 是运行态数据（data/state.json），可重建但保留可避免重复生成。
@@ -411,6 +412,22 @@ func (s *Store) AddPlay(rec PlayRecord) {
 		s.state.Plays = s.state.Plays[:30]
 	}
 	_ = writeJSON(s.statePath, &s.state)
+}
+
+// MarkPlayCompleted 把某次观看标记为已看完（按 fid 与开始时间定位）。
+func (s *Store) MarkPlayCompleted(fid string, at int64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.state.Plays {
+		if s.state.Plays[i].Fid == fid && s.state.Plays[i].At == at {
+			if s.state.Plays[i].Completed {
+				return
+			}
+			s.state.Plays[i].Completed = true
+			_ = writeJSON(s.statePath, &s.state)
+			return
+		}
+	}
 }
 
 // Plays 返回最近播放记录副本。

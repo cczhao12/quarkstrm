@@ -48,6 +48,8 @@ type Server struct {
 	links     *linkCache
 	probeMu   sync.Mutex
 	probes    map[string]dirProbeEntry
+	playMu    sync.Mutex
+	plays     map[string]*playSession
 	stop      chan struct{}
 	lastKeep  time.Time // 上次 Cookie 保活时间（仅后台协程访问）
 }
@@ -64,6 +66,7 @@ func New(opt Options) (*Server, error) {
 		mux:    http.NewServeMux(),
 		links:  newLinkCache(),
 		probes: map[string]dirProbeEntry{},
+		plays:  map[string]*playSession{},
 		stop:   make(chan struct{}),
 	}
 	cfg := st.Config()

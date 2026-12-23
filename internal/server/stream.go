@@ -13,8 +13,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	"github.com/cczhao12/quarkstrm/internal/store"
 )
 
 const linkTTL = 2 * time.Minute
@@ -112,14 +110,6 @@ func mimeByExt(name string) string {
 		return "video/3gpp"
 	}
 	return "application/octet-stream"
-}
-
-func (s *Server) recordPlay(fid, name, mode string, r *http.Request, status int) {
-	ua := r.UserAgent()
-	if len(ua) > 140 {
-		ua = ua[:140]
-	}
-	s.st.AddPlay(store.PlayRecord{Fid: fid, Name: name, Mode: mode, UA: ua, At: store.NowMS(), Status: status})
 }
 
 // rangeSpec 是解析后的客户端 Range 请求。
@@ -429,9 +419,22 @@ func (s *Server) proxySingle(w http.ResponseWriter, r *http.Request, fid, name s
 	if r.Method == http.MethodHead {
 		return
 	}
-	defer s.recordPlay(fid, name, "服务端代理", r, resp.StatusCode)
+	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusPartialContent {
+		return
+	}
+	start := int64(0)
+	total := int64(0)
+	if v, ok := parseContentRangeTotal(resp.Header.Get("Content-Range")); ok {
+		total = v
+	} else if resp.StatusCode == http.StatusOK && resp.ContentLength > 0 {
+		total = resp.ContentLength
+	}
+	if v, ok := parseContentRangeStart(resp.Header.Get("Content-Range")); ok {
+		start = v
+	}
+	sess := s.beginPlay(r, fid, name, "服务端代理", resp.StatusCode, start, total, false)
 	buf := make([]byte, 64*1024)
-	_, _ = io.CopyBuffer(w, resp.Body, buf)
+	_, _ = io.CopyBuffer(&playProgressWriter{w: w, s: s, sess: sess, pos: start}, resp.Body, buf)
 }
 
 // proxyHead 返回文件头（大小、类型、是否支持 Range）。
@@ -560,7 +563,7 @@ func (s *Server) proxyChunked(w http.ResponseWriter, r *http.Request, fid, name 
 		cur.Body.Close()
 		return
 	}
-	defer s.recordPlay(fid, name, "服务端代理", r, status)
+	sess := s.beginPlay(r, fid, name, "服务端代理", status, start, total, false)
 
 	pos := start
 	stalls := 0
@@ -574,6 +577,9 @@ func (s *Server) proxyChunked(w http.ResponseWriter, r *http.Request, fid, name 
 		// 不做并发预取：夸克对非会员会按账号/IP 限制总带宽，预取会和当前块抢带宽，
 		// 反而把正在播放的这一块拖慢一半。
 		written, clientGone, cerr := copyToClient(w, cur.Body, need)
+		if written > 0 {
+			s.playProgress(sess, pos, written)
+		}
 		cur.Body.Close()
 		pos += written
 		if pos > end {
@@ -652,7 +658,7 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 
 	if mode == "redirect" {
 		if r.Method == http.MethodGet {
-			s.recordPlay(fid, name, "302 直连", r, http.StatusFound)
+			s.beginPlay(r, fid, name, "302 直连", http.StatusFound, 0, 0, true)
 		}
 		w.Header().Set("Cache-Control", "no-store")
 		http.Redirect(w, r, link.URL, http.StatusFound)

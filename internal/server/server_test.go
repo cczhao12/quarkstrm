@@ -876,3 +876,215 @@ func TestProxyOpenEndedRangeNearEOF(t *testing.T) {
 		t.Fatalf("应先用 1 字节封闭范围探测总大小，实际请求: %v", sentRanges)
 	}
 }
+
+func doPlayRequest(t *testing.T, e *testEnv, url, ua, rng string) (int, string) {
+	t.Helper()
+	req, err := http.NewRequest("GET", url, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ua != "" {
+		req.Header.Set("User-Agent", ua)
+	}
+	if rng != "" {
+		req.Header.Set("Range", rng)
+	}
+	resp, err := e.anon.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, rerr := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if rerr != nil {
+		t.Fatalf("read body: %v", rerr)
+	}
+	return resp.StatusCode, string(b)
+}
+
+func TestPlayRecordDedupSingleViewing(t *testing.T) {
+	oldChunk := streamChunkSize
+	streamChunkSize = 6
+	defer func() { streamChunkSize = oldChunk }()
+	e := newTestEnv(t)
+	if code, _, _ := e.do("POST", "/api/account/cookie", map[string]any{"cookie": "__pus=good"}, nil); code != 200 {
+		t.Fatalf("save cookie failed: %d", code)
+	}
+	url := e.app.streamURL(e.baseURL, "f1", "疾风劲草.S01E11.mp4")
+
+	// 同一次观看：Lavf 探测片尾 moov、okhttp 起播、拖动快进、暂停/缓冲后续传、重复请求
+	steps := []struct{ ua, rng, want string }{
+		{"Lavf/62.12.103", "bytes=18-19", "ij"},
+		{"okhttp/5.3.2", "bytes=0-5", "012345"},
+		{"okhttp/5.3.2", "bytes=0-5", "012345"},   // 重复上报
+		{"okhttp/5.3.2", "bytes=12-17", "cdefgh"}, // 快进/拖动
+		{"okhttp/5.3.2", "bytes=6-11", "6789ab"},  // 缓冲/续传补齐
+		{"okhttp/5.3.2", "bytes=12-19", "cdefghij"},
+	}
+	for i, st := range steps {
+		code, body := doPlayRequest(t, e, url, st.ua, st.rng)
+		if code != http.StatusPartialContent || body != st.want {
+			t.Fatalf("step %d: code=%d body=%q want %q", i, code, body, st.want)
+		}
+	}
+	plays := e.app.st.Plays()
+	if len(plays) != 1 {
+		t.Fatalf("expected 1 play record for one viewing, got %d: %+v", len(plays), plays)
+	}
+	if plays[0].Fid != "f1" || plays[0].Name != "疾风劲草.S01E11.mp4" || plays[0].UA != "Lavf/62.12.103" {
+		t.Fatalf("unexpected record: %+v", plays[0])
+	}
+	if !plays[0].Completed {
+		t.Fatalf("expected completed after covering 90%% of file: %+v", plays[0])
+	}
+}
+
+func TestPlayRecordSeekAndTailProbeNotNewOrComplete(t *testing.T) {
+	oldChunk := streamChunkSize
+	streamChunkSize = 6
+	defer func() { streamChunkSize = oldChunk }()
+	e := newTestEnv(t)
+	if code, _, _ := e.do("POST", "/api/account/cookie", map[string]any{"cookie": "__pus=good"}, nil); code != 200 {
+		t.Fatalf("save cookie failed: %d", code)
+	}
+	url := e.app.streamURL(e.baseURL, "f1", "疾风劲草.S01E11.mp4")
+
+	// 片尾 moov 探测只读了末尾 2 字节，不能判定为看完
+	if code, body := doPlayRequest(t, e, url, "Lavf/62.12.103", "bytes=18-19"); code != 206 || body != "ij" {
+		t.Fatalf("tail probe: code=%d body=%q", code, body)
+	}
+	if plays := e.app.st.Plays(); len(plays) != 1 || plays[0].Completed {
+		t.Fatalf("tail probe should create 1 incomplete record: %+v", plays)
+	}
+	// 快进到中间再拖回开头、再拖到结尾：仍是一条记录
+	for _, rng := range []string{"bytes=10-13", "bytes=0-3", "bytes=14-17"} {
+		if code, _ := doPlayRequest(t, e, url, "okhttp/5.3.2", rng); code != 206 {
+			t.Fatalf("range %s code=%d", rng, code)
+		}
+	}
+	plays := e.app.st.Plays()
+	if len(plays) != 1 {
+		t.Fatalf("seek/duplicate requests created extra records: %+v", plays)
+	}
+	// 已覆盖 0-3、10-13、14-17、18-19 = 4+4+4+2=14 字节（70%），未看完
+	if plays[0].Completed {
+		t.Fatalf("70%% coverage should not be completed: %+v", plays[0])
+	}
+}
+
+func TestPlayRecordEpisodeSwitchAndRewatch(t *testing.T) {
+	oldGrace, oldGap := playCompleteGrace, playRestartGap
+	playCompleteGrace = 10 * time.Millisecond
+	playRestartGap = 20 * time.Millisecond
+	defer func() { playCompleteGrace, playRestartGap = oldGrace, oldGap }()
+	e := newTestEnv(t)
+	if code, _, _ := e.do("POST", "/api/account/cookie", map[string]any{"cookie": "__pus=good"}, nil); code != 200 {
+		t.Fatalf("save cookie failed: %d", code)
+	}
+	u1 := e.app.streamURL(e.baseURL, "f1", "疾风劲草.S01E11.mp4")
+	u2 := e.app.streamURL(e.baseURL, "f2", "疾风劲草.S01E12.mp4")
+
+	if code, _ := doPlayRequest(t, e, u1, "okhttp/5.3.2", "bytes=0-"); code != 206 {
+		t.Fatalf("play ep11 code=%d", code)
+	}
+	if plays := e.app.st.Plays(); len(plays) != 1 || !plays[0].Completed {
+		t.Fatalf("ep11 should be 1 completed record: %+v", plays)
+	}
+	// 正常切到下一集：必须新建一条记录
+	if code, _ := doPlayRequest(t, e, u2, "okhttp/5.3.2", "bytes=0-"); code != 206 {
+		t.Fatalf("play ep12 code=%d", code)
+	}
+	plays := e.app.st.Plays()
+	if len(plays) != 2 || plays[0].Fid != "f2" || plays[1].Fid != "f1" {
+		t.Fatalf("episode switch records: %+v", plays)
+	}
+	// 看完后重新从开头播放同一集（超过极短收尾保护期）→ 新的一次观看
+	time.Sleep(25 * time.Millisecond)
+	if code, _ := doPlayRequest(t, e, u1, "okhttp/5.3.2", "bytes=0-"); code != 206 {
+		t.Fatalf("replay ep11 code=%d", code)
+	}
+	plays = e.app.st.Plays()
+	if len(plays) != 3 || plays[0].Fid != "f1" || !plays[0].Completed {
+		t.Fatalf("rewatch records: %+v", plays)
+	}
+}
+
+func TestPlayRecordPauseResumeLongGapSameSession(t *testing.T) {
+	oldGap, oldIdle := playRestartGap, playIdleTimeout
+	playRestartGap = 20 * time.Millisecond
+	playIdleTimeout = 2 * time.Second
+	defer func() { playRestartGap, playIdleTimeout = oldGap, oldIdle }()
+	e := newTestEnv(t)
+	if code, _, _ := e.do("POST", "/api/account/cookie", map[string]any{"cookie": "__pus=good"}, nil); code != 200 {
+		t.Fatalf("save cookie failed: %d", code)
+	}
+	url := e.app.streamURL(e.baseURL, "f1", "疾风劲草.S01E11.mp4")
+	if code, _ := doPlayRequest(t, e, url, "okhttp/5.3.2", "bytes=0-3"); code != 206 {
+		t.Fatalf("first code=%d", code)
+	}
+	// 暂停超过 restartGap 后从中间位置继续：仍属于同一次观看
+	time.Sleep(30 * time.Millisecond)
+	if code, _ := doPlayRequest(t, e, url, "okhttp/5.3.2", "bytes=4-7"); code != 206 {
+		t.Fatalf("resume code=%d", code)
+	}
+	if plays := e.app.st.Plays(); len(plays) != 1 {
+		t.Fatalf("pause/resume created extra record: %+v", plays)
+	}
+	// 但空闲超时后（哪怕从中断处继续）视为新的观看
+	time.Sleep(25 * time.Millisecond)
+	playIdleTimeout = 10 * time.Millisecond
+	if code, _ := doPlayRequest(t, e, url, "okhttp/5.3.2", "bytes=8-11"); code != 206 {
+		t.Fatalf("after idle code=%d", code)
+	}
+	if plays := e.app.st.Plays(); len(plays) != 2 {
+		t.Fatalf("idle timeout should start new record: %+v", plays)
+	}
+}
+
+func TestPlayRecordRestartFromBeginningAfterGap(t *testing.T) {
+	oldGap := playRestartGap
+	playRestartGap = 20 * time.Millisecond
+	defer func() { playRestartGap = oldGap }()
+	e := newTestEnv(t)
+	if code, _, _ := e.do("POST", "/api/account/cookie", map[string]any{"cookie": "__pus=good"}, nil); code != 200 {
+		t.Fatalf("save cookie failed: %d", code)
+	}
+	url := e.app.streamURL(e.baseURL, "f1", "疾风劲草.S01E11.mp4")
+	if code, _ := doPlayRequest(t, e, url, "okhttp/5.3.2", "bytes=0-3"); code != 206 {
+		t.Fatalf("first code=%d", code)
+	}
+	time.Sleep(30 * time.Millisecond)
+	// 没看完但静默一段时间后又从开头点开 → 新的一次观看
+	if code, _ := doPlayRequest(t, e, url, "okhttp/5.3.2", "bytes=0-3"); code != 206 {
+		t.Fatalf("second code=%d", code)
+	}
+	if plays := e.app.st.Plays(); len(plays) != 2 {
+		t.Fatalf("restart from beginning should create new record: %+v", plays)
+	}
+}
+
+func TestPlayRecordRedirectDedup(t *testing.T) {
+	e := newTestEnv(t)
+	if code, _, _ := e.do("POST", "/api/account/cookie", map[string]any{"cookie": "__pus=good"}, nil); code != 200 {
+		t.Fatalf("save cookie failed: %d", code)
+	}
+	if code, _, _ := e.do("PUT", "/api/config", map[string]any{"public_base_url": e.baseURL, "play_mode": "redirect", "scan_interval_min": 30}, nil); code != 200 {
+		t.Fatalf("put config failed: %d", code)
+	}
+	u1 := e.app.streamURL(e.baseURL, "f1", "疾风劲草.S01E11.mp4")
+	u2 := e.app.streamURL(e.baseURL, "f2", "疾风劲草.S01E12.mp4")
+	if code, _ := doPlayRequest(t, e, u1, "Lavf/62.12.103", ""); code != http.StatusFound {
+		t.Fatalf("redirect probe code=%d", code)
+	}
+	if code, _ := doPlayRequest(t, e, u1, "okhttp/5.3.2", ""); code != http.StatusFound {
+		t.Fatalf("redirect play code=%d", code)
+	}
+	if plays := e.app.st.Plays(); len(plays) != 1 {
+		t.Fatalf("redirect probe+play should be 1 record: %+v", plays)
+	}
+	if code, _ := doPlayRequest(t, e, u2, "okhttp/5.3.2", ""); code != http.StatusFound {
+		t.Fatalf("redirect ep12 code=%d", code)
+	}
+	if plays := e.app.st.Plays(); len(plays) != 2 {
+		t.Fatalf("redirect episode switch should be 2 records: %+v", plays)
+	}
+}
