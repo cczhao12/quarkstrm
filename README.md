@@ -5,7 +5,7 @@
 <h1 align="center">QuarkStrm</h1>
 
 <p align="center">
-  <strong>夸克版 faststrm</strong>：让夸克网盘里的影视文件，在 Jellyfin 里像本地文件一样出现，并能直接播放。
+  <strong>QuarkStrm</strong>：让夸克网盘里的影视文件，在 Jellyfin 里像本地文件一样出现，并能直接播放。
 </p>
 
 <p align="center">
