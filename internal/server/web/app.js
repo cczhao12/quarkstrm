@@ -125,8 +125,22 @@ function copyText(text) {
 function defaultRename() {
   return { seq: 0, fid: '', folder_name: '', folder_path: '', series: '', season: '', plan: null, warning: '', loading: false, error: '', checked: {}, edits: {}, applied: null, applying: false, history: [] };
 }
+// 网盘目录排序偏好按目录 fid 存 localStorage，刷新/重开页面后保持。
+function loadFileSorts() {
+  try {
+    var raw = localStorage.getItem('qs.files.sorts');
+    if (raw) {
+      var obj = JSON.parse(raw);
+      if (obj && typeof obj === 'object' && !Array.isArray(obj)) return obj;
+    }
+  } catch (e) {}
+  return {};
+}
+function saveFileSorts() {
+  try { localStorage.setItem('qs.files.sorts', JSON.stringify((state.files && state.files.sorts) || {})); } catch (e) {}
+}
 function defaultFiles() {
-  return { loaded: false, loading: false, error: '', entries: [], selected: {}, renameOpen: false, sorts: {}, level2: false, stack: [{ fid: '0', name: '夸克网盘' }] };
+  return { loaded: false, loading: false, error: '', entries: [], selected: {}, renameOpen: false, sorts: loadFileSorts(), level2: false, stack: [{ fid: '0', name: '夸克网盘' }] };
 }
 var state = {
   status: null,
@@ -571,7 +585,7 @@ function sortTh(label, key, fid) {
   var st = (state.files && state.files.sorts && state.files.sorts[fid]) || { key: 'name', dir: 'asc' };
   var active = st.key === key;
   var mark = active ? (st.dir === 'asc' ? '▲' : '▼') : '↕';
-  return '<th class="sortable' + (active ? ' active' : '') + '" data-action="files-sort" data-key="' + key + '" data-fid="' + esc(fid) + '" title="点击切换升序 / 降序（仅对当前目录生效）">' + label + '<span class="sort-mark">' + mark + '</span></th>';
+  return '<th class="sortable' + (active ? ' active' : '') + '" data-action="files-sort" data-key="' + key + '" data-fid="' + esc(fid) + '" title="点击切换升序 / 降序（按目录记忆）">' + label + '<span class="sort-mark">' + mark + '</span></th>';
 }
 // ownerLibrary 返回当前目录往上最近的祖先媒体库（含当前目录自身），以及从该库根到当前目录的相对路径。
 // 用于把某一行的「生成STRM」合并进所属媒体库的清单，支持媒体库里多套一层目录的情况。
@@ -1159,7 +1173,9 @@ function pageScrape() {
   var colw = scrapeColWidths();
   state.scrape.colw = colw;
   var totalW = colw.reduce(function (s, x) { return s + x; }, 0);
-  h.push('<div class="card mt16"><div class="card-title"><h2>刮削结果 · ' + items.length + ' 个目录</h2><span class="hint">点击目录行可展开 / 收起详情；拖动表头右边缘可调列宽</span></div>');
+  h.push('<div class="card mt16"><div class="card-title"><h2>刮削结果 · ' + items.length + ' 个目录</h2>' +
+    '<div style="display:flex;align-items:center;gap:10px"><span class="hint">点击目录行可展开 / 收起详情；拖动表头右边缘可调列宽</span>' +
+    '<button class="btn ghost sm" data-action="scrape-records-clear"' + (sc.running ? ' disabled' : '') + ' title="只清除列表中的刮削记录，不删除已写入的 NFO 与图片">' + icon('trash') + '清除</button></div></div>');
   h.push('<div class="table-wrap scrape-scroll"><table class="table scrape-table" style="width:' + totalW + 'px"><colgroup>' +
     colw.map(function (w) { return '<col style="width:' + w + 'px">'; }).join('') + '</colgroup><thead><tr>' +
     scrapeTh('目录', 'key', st) + scrapeTh('类型', 'kind', st) + scrapeTh('匹配', 'match', st) + scrapeTh('状态', 'status', st) +
@@ -1754,6 +1770,7 @@ function handleAction(a, id, el, ev) {
         cur = { key: key, dir: key === 'name' ? 'asc' : 'desc' };
       }
       f.sorts[sfid] = cur;
+      saveFileSorts();
       renderApp();
       break;
     }
@@ -1995,6 +2012,20 @@ function handleAction(a, id, el, ev) {
       });
       break;
     }
+    case 'scrape-records-clear':
+      openConfirm({
+        title: '清除刮削记录',
+        message: '清空下方列表中的全部刮削记录？只删除记录，不会删除已写入的 NFO 与图片；清除后本程序不再追踪这些已生成文件，之后的「清理全部」也无法再删除它们。',
+        okText: '清除',
+        danger: true,
+        onOk: function () {
+          api('POST', '/api/scrape/cleanup', { records_only: true }).then(function (res) {
+            toast('已清除 ' + (res.cleared || 0) + ' 条刮削记录', 'ok');
+            loadScrape(true);
+          }).catch(function (err) { toast(err.message, 'err'); });
+        }
+      });
+      break;
     case 'scrape-cleanup-all':
       openConfirm({
         title: '清理全部刮削文件',

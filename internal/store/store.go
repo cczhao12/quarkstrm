@@ -505,6 +505,18 @@ func (s *Store) DeleteScrape(key string) error {
 	return writeJSON(s.statePath, &s.state)
 }
 
+// ClearScrapes 清除全部刮削记录并落盘（不删除已写入的 NFO/图片），返回清除的条数。
+func (s *Store) ClearScrapes() (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := len(s.state.Scrapes)
+	if n == 0 {
+		return 0, nil
+	}
+	s.state.Scrapes = map[string]ScrapeRecord{}
+	return n, writeJSON(s.statePath, &s.state)
+}
+
 // ---------- 重命名历史 ----------
 
 // Renames 返回最近的重命名批次（新的在前）。

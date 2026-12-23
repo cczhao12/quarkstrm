@@ -1149,6 +1149,15 @@ func TestScrapeConfigAndAPI(t *testing.T) {
 	if code, _, _ := e.do("POST", "/api/scrape/cleanup", map[string]any{}, nil); code != 400 {
 		t.Fatalf("cleanup without key should be 400, got %d", code)
 	}
+	if code, res, _ := e.do("POST", "/api/scrape/cleanup", map[string]any{"records_only": true}, nil); code != 200 || res["ok"] != true || res["cleared"] != float64(1) {
+		t.Fatalf("clear records = %d %v", code, res)
+	}
+	if _, ok := e.app.st.GetScrape("TVs/某剧"); ok {
+		t.Fatalf("records_only should delete scrape records")
+	}
+	if err := e.app.st.PutScrape(store.ScrapeRecord{Key: "TVs/某剧", Kind: "tv", Query: "某剧", Status: "ambiguous", Message: "多个候选"}); err != nil {
+		t.Fatal(err)
+	}
 	if code, res, _ := e.do("POST", "/api/scrape/cleanup", map[string]any{"all": true}, nil); code != 200 || res["ok"] != true {
 		t.Fatalf("cleanup all = %d %v", code, res)
 	}

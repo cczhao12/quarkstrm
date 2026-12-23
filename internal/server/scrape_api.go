@@ -372,8 +372,9 @@ func (s *Server) handleScrapeFolder(w http.ResponseWriter, r *http.Request) {
 // POST /api/scrape/cleanup  {key?: string, all?: bool}  删除本程序生成的 NFO/图片（不碰 TMM 或手工文件）
 func (s *Server) handleScrapeCleanup(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		Key string `json:"key"`
-		All bool   `json:"all"`
+		Key         string `json:"key"`
+		All         bool   `json:"all"`
+		RecordsOnly bool   `json:"records_only"`
 	}
 	if err := readJSON(r, &in); err != nil && !errors.Is(err, io.EOF) {
 		writeErr(w, http.StatusBadRequest, err.Error())
@@ -381,6 +382,15 @@ func (s *Server) handleScrapeCleanup(w http.ResponseWriter, r *http.Request) {
 	}
 	if s.scraping.Load() {
 		writeErr(w, http.StatusConflict, "刮削任务进行中，请稍候再清理")
+		return
+	}
+	if in.RecordsOnly {
+		n, err := s.st.ClearScrapes()
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "cleared": n})
 		return
 	}
 	eng := scrape.NewEngine(nil, s.st.StrmDir(), s.st)
