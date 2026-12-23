@@ -69,6 +69,24 @@ type Config struct {
 	ScanIntervalMin int          `json:"scan_interval_min"`
 	Libraries       []Library    `json:"libraries"`
 	Account         *AccountInfo `json:"account,omitempty"`
+	ScrapeEnabled   bool         `json:"scrape_enabled,omitempty"` // 可选模块：STRM 生成后自动刮削基础元数据（默认关闭）
+	ScrapeAPIKey    string       `json:"scrape_api_key,omitempty"` // TMDB 免费 API Key（v3 auth）
+	ScrapeProxy     string       `json:"scrape_proxy,omitempty"`   // 访问 TMDB 使用的代理，如 http://192.168.6.4:7890
+}
+
+// ScrapeRecord 是一个剧集/电影目录的刮削结果。
+type ScrapeRecord struct {
+	Key       string   `json:"key"`                 // 相对 STRM 根目录的路径（斜杠分隔），如 TVs/疾风劲草
+	Kind      string   `json:"kind"`                // tv / movie
+	Query     string   `json:"query,omitempty"`     // 自动识别的搜索名
+	ManualID  int      `json:"manual_id,omitempty"` // 人工指定的 TMDB ID（0 表示自动匹配）
+	MatchedID int      `json:"matched_id,omitempty"`
+	Title     string   `json:"title,omitempty"`
+	Year      string   `json:"year,omitempty"`
+	Status    string   `json:"status"` // ok / partial / ambiguous / notfound / error
+	Message   string   `json:"message,omitempty"`
+	Files     []string `json:"files,omitempty"` // 由本程序写入的文件（相对 STRM 根目录），清理时只删这些
+	UpdatedAt int64    `json:"updated_at"`
 }
 
 // ManifestEntry 记录一个由本程序生成的 .strm 文件对应的夸克文件。
@@ -94,6 +112,7 @@ type PlayRecord struct {
 type State struct {
 	Manifests map[string]map[string]ManifestEntry `json:"manifests"`
 	Plays     []PlayRecord                        `json:"plays,omitempty"`
+	Scrapes   map[string]ScrapeRecord             `json:"scrapes,omitempty"`
 }
 
 // RenameItem 是一次重命名中的单个文件结果。
@@ -178,6 +197,9 @@ func Open(dataDir, strmDir string) (*Store, error) {
 	}
 	if s.state.Manifests == nil {
 		s.state.Manifests = map[string]map[string]ManifestEntry{}
+	}
+	if s.state.Scrapes == nil {
+		s.state.Scrapes = map[string]ScrapeRecord{}
 	}
 	if err := readJSON(s.renamePath, &s.renames); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, fmt.Errorf("读取重命名历史失败: %w", err)
@@ -435,6 +457,52 @@ func (s *Store) Plays() []PlayRecord {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return append([]PlayRecord(nil), s.state.Plays...)
+}
+
+// ---------- 刮削记录 ----------
+
+// Scrapes 返回全部刮削记录副本（key → 记录）。
+func (s *Store) Scrapes() map[string]ScrapeRecord {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make(map[string]ScrapeRecord, len(s.state.Scrapes))
+	for k, v := range s.state.Scrapes {
+		cp := v
+		cp.Files = append([]string(nil), v.Files...)
+		out[k] = cp
+	}
+	return out
+}
+
+// GetScrape 返回单个刮削记录。
+func (s *Store) GetScrape(key string) (ScrapeRecord, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	v, ok := s.state.Scrapes[key]
+	if !ok {
+		return ScrapeRecord{}, false
+	}
+	v.Files = append([]string(nil), v.Files...)
+	return v, true
+}
+
+// PutScrape 写入（或更新）一个刮削记录并落盘。
+func (s *Store) PutScrape(rec ScrapeRecord) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.state.Scrapes == nil {
+		s.state.Scrapes = map[string]ScrapeRecord{}
+	}
+	s.state.Scrapes[rec.Key] = rec
+	return writeJSON(s.statePath, &s.state)
+}
+
+// DeleteScrape 删除一个刮削记录并落盘。
+func (s *Store) DeleteScrape(key string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.state.Scrapes, key)
+	return writeJSON(s.statePath, &s.state)
 }
 
 // ---------- 重命名历史 ----------

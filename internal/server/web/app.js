@@ -22,7 +22,8 @@ var ICONS = {
   down: '<path d="M12 3v12M7 11l5 5 5-5M4 20h16"/>',
   pin: '<path d="M9.5 3h5l-1 6 2.5 2.5h-8L10.5 9z"/><path d="M12 11.5V21"/>',
   grip: '<circle cx="9" cy="6" r="1.3" fill="currentColor" stroke="none"/><circle cx="15" cy="6" r="1.3" fill="currentColor" stroke="none"/><circle cx="9" cy="12" r="1.3" fill="currentColor" stroke="none"/><circle cx="15" cy="12" r="1.3" fill="currentColor" stroke="none"/><circle cx="9" cy="18" r="1.3" fill="currentColor" stroke="none"/><circle cx="15" cy="18" r="1.3" fill="currentColor" stroke="none"/>',
-  list: '<path d="M8 6h13M8 12h13M8 18h13M3.5 6h.01M3.5 12h.01M3.5 18h.01"/>'
+  list: '<path d="M8 6h13M8 12h13M8 18h13M3.5 6h.01M3.5 12h.01M3.5 18h.01"/>',
+  scrape: '<path d="m12 3 2.1 5.1 5.4 1.4-4 3.5 1.2 5.2L12 15.7l-4.7 2.5L8.5 13l-4-3.5 5.4-1.4z"/>'
 };
 function icon(name) {
   return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">' + (ICONS[name] || '') + '</svg>';
@@ -135,7 +136,8 @@ var state = {
   ctxMenu: null,
   picker: { open: false, loading: false, error: '', entries: [], trail: [{ fid: '0', name: '夸克网盘' }] },
   rename: defaultRename(),
-  settings: { base: '', strmDir: '', play_mode: 'proxy', interval: '30', cookieDraft: '' },
+  scrape: { loaded: false, loading: false, running: false, enabled: false, keySet: false, proxy: '', items: [], error: '', timer: null },
+  settings: { base: '', strmDir: '', play_mode: 'proxy', interval: '30', cookieDraft: '', scrapeEnabled: false, scrapeProxy: '' },
   confirm: null,
   editLib: null,
   qr: null
@@ -159,6 +161,7 @@ function enterApp() {
     if (!location.hash || location.hash === '#/' || location.hash === '#') location.hash = '#/overview';
     applyRoute();
     if (!state.files.loaded && state.view === 'files') loadFiles(state.files.stack[state.files.stack.length - 1].fid);
+    if (state.view === 'scrape' && !state.scrape.loaded) loadScrape();
     renderApp();
     if (cfg.cookie_set && (!cfg.account || !cfg.account.checked_at || Date.now() - cfg.account.checked_at > 10 * 60 * 1000)) {
       checkAccount(true);
@@ -182,6 +185,8 @@ function syncSettingsFromConfig() {
   state.settings.strmDir = c.strm_dir || '';
   state.settings.play_mode = c.play_mode || 'proxy';
   state.settings.interval = String(c.scan_interval_min == null ? 30 : c.scan_interval_min);
+  state.settings.scrapeEnabled = c.scrape_enabled === true;
+  state.settings.scrapeProxy = c.scrape_proxy || '';
 }
 
 function checkAccount(silent) {
@@ -198,7 +203,7 @@ function checkAccount(silent) {
 }
 
 // ---------------- 路由 & 外壳 ----------------
-var VIEWS = ['overview', 'libraries', 'files', 'settings'];
+var VIEWS = ['overview', 'libraries', 'files', 'scrape', 'settings'];
 function applyRoute() {
   var h = (location.hash || '').replace('#/', '');
   if (h === 'rename') h = 'files';
@@ -211,6 +216,7 @@ window.addEventListener('hashchange', function () {
     if (!state.files.loaded && !state.files.loading) loadFiles(state.files.stack[state.files.stack.length - 1].fid);
     if (state.files.renameOpen) loadRenameHistory();
   }
+  if (state.view === 'scrape') loadScrape();
   if (state.view === 'overview') reloadConfig();
   renderApp();
 });
@@ -222,7 +228,7 @@ function renderApp() {
   var nick = ok ? acct.nickname : (c.cookie_set ? '夸克账号' : '未连接夸克');
   var sub = ok ? '已连接' : (c.cookie_set ? '登录可能已失效' : '请先设置 Cookie');
   var dotCls = ok ? 'ok' : (c.cookie_set ? 'bad' : '');
-  var nav = [['overview', '概览', 'grid'], ['libraries', '媒体库', 'film'], ['files', '网盘', 'folder'], ['settings', '设置', 'gear']];
+  var nav = [['overview', '概览', 'grid'], ['libraries', '媒体库', 'film'], ['files', '网盘', 'folder'], ['scrape', '刮削', 'scrape'], ['settings', '设置', 'gear']];
   $('app').innerHTML =
     '<div class="shell"><aside class="sidebar">' +
       '<div class="brand"><div class="brand-logo">Q</div><div class="brand-text"><div class="brand-name">QuarkStrm</div><div class="brand-sub">夸克媒体库</div></div></div>' +
@@ -237,6 +243,7 @@ function renderApp() {
 function viewHtml() {
   if (state.view === 'libraries') return pageLibraries();
   if (state.view === 'files') return pageFiles();
+  if (state.view === 'scrape') return pageScrape();
   if (state.view === 'settings') return pageSettings();
   return pageOverview();
 }
@@ -1030,6 +1037,114 @@ function loadRenameHistory() {
   }).catch(function () {});
 }
 
+// ---------------- 刮削（可选模块） ----------------
+function scrapeStatusBadge(st) {
+  switch (st) {
+    case 'ok': return '<span class="badge ok">完成</span>';
+    case 'partial': return '<span class="badge warn">部分完成</span>';
+    case 'ambiguous': return '<span class="badge warn">需指定 TMDB ID</span>';
+    case 'notfound': return '<span class="badge warn">未找到</span>';
+    case 'error': return '<span class="badge danger">失败</span>';
+  }
+  return '<span class="badge muted">' + esc(st || '—') + '</span>';
+}
+function pageScrape() {
+  var sc = state.scrape;
+  var h = [];
+  h.push('<div class="page-head"><div><h1>刮削</h1><p class="sub">可选增强模块：仅使用 TMDB 免费 API，为已生成的 STRM 目录补齐缺失的 NFO 与图片。只补缺、不覆盖已有文件；清理也只删除本程序生成的文件。</p></div>' +
+    '<div class="head-actions">' +
+    (sc.items.length ? '<button class="btn ghost" data-action="scrape-cleanup-all"' + (sc.running ? ' disabled' : '') + '>' + icon('trash') + '清理全部</button>' : '') +
+    '<button class="btn primary" data-action="scrape-run"' + (sc.running || !sc.keySet ? ' disabled' : '') + '>' + (sc.running ? '<span class="spin"></span>刮削中…' : icon('scrape') + '开始刮削') + '</button>' +
+    '</div></div>');
+  if (!sc.loaded) {
+    h.push('<div class="card"><div class="loading-line"><span class="spin"></span>正在读取刮削状态…</div></div>');
+    return h.join('');
+  }
+  if (sc.error) {
+    h.push('<div class="card"><div class="err-box">' + esc(sc.error) + '</div><div class="mt12"><button class="btn ghost sm" data-action="scrape-reload">重试</button></div></div>');
+    return h.join('');
+  }
+  if (!sc.keySet || !sc.enabled) {
+    h.push('<div class="card"><div class="card-title"><h2>' + (!sc.keySet ? '尚未配置 TMDB API Key' : '刮削模块未开启') + '</h2><span class="badge muted">默认关闭</span></div>' +
+      '<p class="hint">' + (!sc.keySet ? '刮削是可选的附加功能，需要免费申请一个 TMDB API Key（v3 auth）并在设置里填写；不填则 STRM 生成与播放完全不受影响。' : '刮削模块当前处于关闭状态：不会在 STRM 生成后自动刮削，可在设置里打开；也可以直接点右上角「开始刮削」手动运行。') + '</p>' +
+      '<div class="row mt12"><button class="btn primary sm" data-action="nav" data-id="settings">' + icon('gear') + '去设置</button></div></div>');
+  }
+  if (sc.running) {
+    h.push('<div class="card mt16"><div class="loading-line"><span class="spin"></span>正在刮削…（仅写入缺失的 NFO 与图片，完成后自动刷新）</div></div>');
+  }
+  if (!sc.items.length) {
+    if (!sc.running) h.push('<div class="card mt16"><div class="empty"><div class="big">还没有刮削记录</div>先到「媒体库」生成 STRM，然后点右上角「开始刮削」。</div></div>');
+    return h.join('');
+  }
+  h.push('<div class="card mt16"><div class="card-title"><h2>刮削结果 · ' + sc.items.length + ' 个目录</h2><span class="hint">自动匹配到同名多候选时会停下，等你指定 TMDB ID</span></div>');
+  h.push('<div class="table-wrap"><table class="table"><thead><tr><th>目录</th><th>类型</th><th>匹配</th><th>状态</th><th>生成文件</th><th style="text-align:right">操作</th></tr></thead><tbody>');
+  sc.items.forEach(function (it) {
+    var kindText = it.kind === 'tv' ? '剧集' : '电影';
+    var match = '';
+    if (it.title) match += '<div><strong>' + esc(it.title) + '</strong>' + (it.year ? ' <span class="muted small">(' + esc(it.year) + ')</span>' : '') + '</div>';
+    if (it.matched_id) match += '<div class="muted small">TMDB #' + it.matched_id + (it.manual_id ? ' · <span class="badge info">手动指定</span>' : '') + '</div>';
+    else if (it.query) match += '<div class="muted small">搜索名：' + esc(it.query) + '</div>';
+    if (!it.matched_id && it.manual_id) match += '<div class="muted small">指定 ID：#' + it.manual_id + '</div>';
+    if (!match) match = '<span class="muted">—</span>';
+    var msg = it.message ? '<div class="' + (it.status === 'ok' ? 'muted small' : 'hint') + '" style="margin-top:4px">' + esc(it.message) + '</div>' : '';
+    h.push('<tr><td><strong>' + esc(String(it.key).split('/').pop()) + '</strong><div class="muted small">' + esc(it.key) + '</div>' + msg + '</td>' +
+      '<td><span class="badge info">' + kindText + '</span></td>' +
+      '<td>' + match + '</td>' +
+      '<td>' + scrapeStatusBadge(it.status) + '<div class="muted small">' + (it.updated_at ? fmtTime(it.updated_at) : '') + '</div></td>' +
+      '<td class="nowrap">' + (it.files ? '<span class="badge ok">' + it.files + ' 个</span>' : '<span class="muted small">0</span>') + '</td>' +
+      '<td><div class="t-actions">' +
+        '<button class="btn ghost sm" data-action="scrape-match-open" data-key="' + esc(it.key) + '"' + (sc.running ? ' disabled' : '') + '>' + icon('edit') + '指定 TMDB ID</button>' +
+        (it.files ? '<button class="btn ghost sm" data-action="scrape-cleanup" data-key="' + esc(it.key) + '"' + (sc.running ? ' disabled' : '') + '>' + icon('trash') + '清理</button>' : '') +
+      '</div></td></tr>');
+  });
+  h.push('</tbody></table></div>');
+  h.push('<div class="hint mt12">匹配不准时点「指定 TMDB ID」：到 themoviedb.org 搜索作品，页面地址里的数字（如 /movie/1368337）就是 TMDB ID；填 0 表示恢复自动匹配。修改后会先删除本程序之前为该目录生成的文件，再按新 ID 重新刮削（你或 TMM 生成的文件不受影响）。</div>');
+  h.push('</div>');
+  h.push('<div class="card mt16"><div class="card-title"><h2>写入内容说明</h2><span class="hint">与 TMM（TMDB 数据源）的差异</span></div><ul class="list-clean">' +
+    '<li><span class="grow">剧集：tvshow.nfo、海报/背景/clearlogo/季海报，每集 NFO 与剧照</span><span class="badge ok">已支持</span></li>' +
+    '<li><span class="grow">电影：<code>片名.nfo</code>、<code>片名-poster.jpg</code>、<code>片名-fanart.jpg</code>、<code>片名-clearlogo.png</code></span><span class="badge ok">已支持</span></li>' +
+    '<li><span class="grow">演员头像写在 NFO 里为 TMDB 远程地址，由 Jellyfin 自行拉取（与 TMM 一致）</span><span class="badge ok">已支持</span></li>' +
+    '<li><span class="grow">评分：取 TMDB 评分；IMDb 评分（TMM 自带评分库）TMDB 免费 API 无法提供</span><span class="badge muted">差异</span></li>' +
+    '</ul></div>');
+  return h.join('');
+}
+function loadScrape(silent) {
+  var sc = state.scrape;
+  clearTimeout(sc.timer);
+  if (!silent) { sc.loading = true; sc.error = ''; if (state.view === 'scrape') renderApp(); }
+  return api('GET', '/api/scrape').then(function (res) {
+    sc.loaded = true; sc.loading = false; sc.error = '';
+    sc.running = !!res.running; sc.enabled = !!res.enabled; sc.keySet = !!res.key_set; sc.proxy = res.proxy || '';
+    sc.items = res.items || [];
+    if (state.view === 'scrape') renderApp();
+    if (sc.running) sc.timer = setTimeout(function () { loadScrape(true); }, 2000);
+  }).catch(function (err) {
+    sc.loaded = true; sc.loading = false; sc.error = err.message;
+    if (state.view === 'scrape') renderApp();
+  });
+}
+function scrapItemByKey(key) {
+  var found = null;
+  (state.scrape.items || []).forEach(function (it) { if (it.key === key) found = it; });
+  return found;
+}
+function openScrapeMatch(key) {
+  var it = scrapItemByKey(key) || { key: key };
+  var cur = it.matched_id ? ('当前匹配：' + (it.title || '') + (it.year ? ' (' + it.year + ')' : '') + ' · TMDB #' + it.matched_id) : '当前尚未匹配';
+  $('modal-root').innerHTML =
+    '<div class="modal-mask" data-action="modal-mask"><div class="modal" style="max-width:480px">' +
+      '<div class="modal-head"><h3>指定 TMDB ID</h3><button class="x-btn" data-action="modal-close">' + icon('x') + '</button></div>' +
+      '<div class="modal-body">' +
+        '<div class="field"><label>目录</label><div class="muted" style="word-break:break-all">' + esc(key) + '</div></div>' +
+        '<div class="hint mt8">' + esc(cur) + '</div>' +
+        '<div class="field mt12"><label>TMDB ID（填 0 恢复自动匹配）</label><input class="input" id="sm-id" type="number" min="0" step="1" value="' + esc(it.manual_id || it.matched_id || '') + '" placeholder="例如 1368337" autocomplete="off"></div>' +
+        '<div class="hint mt8">到 themoviedb.org 搜索作品，页面地址里的数字（如 /movie/1368337）或链接中的数字就是 TMDB ID。保存后会删除本程序此前为该目录生成的元数据并按新 ID 重新刮削；已有文件（如 TMM 生成的）不会被覆盖。</div>' +
+      '</div>' +
+      '<div class="modal-foot"><button class="btn ghost" data-action="modal-close">取消</button><button class="btn primary" data-action="scrape-match-save" data-key="' + esc(key) + '">保存并重新刮削</button></div>' +
+    '</div></div>';
+  setTimeout(function () { var el = $('sm-id'); if (el) { el.focus(); el.select(); } }, 40);
+}
+
 // ---------------- 设置 ----------------
 function pageSettings() {
   var c = state.config || {};
@@ -1068,6 +1183,17 @@ function pageSettings() {
   h.push('<div class="row mt16"><button class="btn primary" id="save-settings-btn" data-action="save-settings">保存设置</button></div>');
   h.push('</div>');
 
+  // 媒体刮削（可选）
+  h.push('<div class="card mt16"><div class="card-title"><h2>媒体刮削（可选）</h2>' +
+    (c.scrape_enabled ? '<span class="badge ok">已开启</span>' : '<span class="badge muted">已关闭</span>') +
+    '</div>');
+  h.push('<label class="row" style="cursor:pointer"><input type="checkbox" id="set-scrape-enabled"' + (s.scrapeEnabled ? ' checked' : '') + '><span>生成 STRM 后自动刮削缺失的元数据（只补缺，不覆盖已有文件）</span></label>');
+  h.push('<div class="field mt16"><label>TMDB API Key（v3 auth）</label><input class="input" id="set-scrape-key" type="password" autocomplete="off" value="' + esc(s.scrapeKeyDraft || '') + '" placeholder="' + (c.scrape_key_set ? '已保存（留空保持不变）' : '粘贴免费申请的 TMDB API Key') + '"><div class="hint">到 themoviedb.org 免费注册 → 账号设置 → API → 复制 <b>API Key (v3 auth)</b>。Key 只保存在本机 data/config.json，不会上传到别处。' + (c.scrape_key_set ? ' 已保存 Key。' : '') + '</div></div>');
+  if (c.scrape_key_set) h.push('<div class="row mt8"><button class="btn ghost sm" data-action="scrape-clear-key">' + icon('trash') + '清除已保存的 Key</button></div>');
+  h.push('<div class="field mt16"><label>刮削代理（可留空）</label><input class="input" id="set-scrape-proxy" value="' + esc(s.scrapeProxy) + '" placeholder="http://192.168.6.4:7890"><div class="hint">国内网络直连 api.themoviedb.org 通常超时，请填写可访问 TMDB 的 HTTP / SOCKS5 代理；留空则使用进程环境变量 HTTPS_PROXY。刮削与播放无关，代理不通不影响 STRM 生成与播放。</div></div>');
+  h.push('<div class="hint mt8">仅使用 TMDB 免费 API，写入 NFO 与海报/背景/clearlogo/剧集剧照；评分取 TMDB 评分，不含 IMDb 评分；已存在的 NFO 与图片一律不覆盖；同名多候选或匹配不准时，在「刮削」页手动指定 TMDB ID。</div>');
+  h.push('</div>');
+
   // 关于
   h.push('<div class="card mt16"><div class="card-title"><h2>关于 QuarkStrm</h2><span class="badge info">v' + esc(c.version || '') + '</span></div>' +
     '<div class="kv"><span class="k">数据目录</span><code class="grow">' + esc(c.data_dir || '') + '</code></div>' +
@@ -1094,6 +1220,29 @@ function saveCookie() {
     btn.innerHTML = icon('key') + '保存并验证';
   });
 }
+function clearScrapeKey() {
+  openConfirm({
+    title: '清除 TMDB API Key',
+    message: '清除后自动刮削将停止，已写入的 NFO 与图片不受影响。确定清除吗？',
+    okText: '清除',
+    danger: true,
+    onOk: function () {
+      var c = state.config || {};
+      api('PUT', '/api/config', {
+        public_base_url: c.public_base_url || '',
+        play_mode: state.settings.play_mode || c.play_mode || 'proxy',
+        scan_interval_min: c.scan_interval_min == null ? 30 : c.scan_interval_min,
+        scrape_clear_key: true
+      }).then(function (cfg) {
+        state.config = cfg;
+        state.settings.scrapeKeyDraft = '';
+        syncSettingsFromConfig();
+        toast('已清除 TMDB API Key', 'ok');
+        renderApp();
+      }).catch(function (err) { toast(err.message, 'err'); });
+    }
+  });
+}
 function saveSettings() {
   var base = ($('set-base') || {}).value || '';
   var interval = parseInt(($('set-interval') || {}).value, 10);
@@ -1101,11 +1250,20 @@ function saveSettings() {
   if (isNaN(interval) || interval < 0) interval = 0;
   var oldDir = (state.config && state.config.strm_dir) || '';
   var dirChanged = strmDir !== '' && strmDir !== oldDir;
-  var payload = { public_base_url: base, play_mode: state.settings.play_mode, scan_interval_min: interval };
+  var scrapeEnabled = !!($('set-scrape-enabled') && $('set-scrape-enabled').checked);
+  var scrapeKey = (($('set-scrape-key') || {}).value || '').trim();
+  var scrapeProxy = (($('set-scrape-proxy') || {}).value || '').trim();
+  var keySet = !!(state.config && state.config.scrape_key_set);
+  if (scrapeEnabled && !keySet && !scrapeKey) { toast('开启自动刮削前请先填写 TMDB API Key', 'warn'); return; }
+  var payload = { public_base_url: base, play_mode: state.settings.play_mode, scan_interval_min: interval, scrape_enabled: scrapeEnabled, scrape_proxy: scrapeProxy };
+  if (scrapeKey) payload.scrape_api_key = scrapeKey;
   if (strmDir !== '') payload.strm_dir = strmDir;
   state.settings.base = base;
   state.settings.strmDir = strmDir;
   state.settings.interval = String(interval);
+  state.settings.scrapeEnabled = scrapeEnabled;
+  state.settings.scrapeProxy = scrapeProxy;
+  state.settings.scrapeKeyDraft = '';
   var btn = $('save-settings-btn');
   if (btn) { btn.disabled = true; btn.innerHTML = '<span class="spin"></span> 保存中…'; }
   api('PUT', '/api/config', payload).then(function (cfg) {
@@ -1553,6 +1711,77 @@ function handleAction(a, id, el, ev) {
     case 'save-settings':
       saveSettings();
       break;
+    case 'scrape-clear-key':
+      clearScrapeKey();
+      break;
+    case 'scrape-reload':
+      loadScrape();
+      break;
+    case 'scrape-run':
+      el.disabled = true;
+      el.innerHTML = '<span class="spin"></span>刮削中…';
+      api('POST', '/api/scrape/run', {}).then(function () {
+        state.scrape.running = true;
+        toast('已开始刮削，完成后自动刷新', 'ok');
+        renderApp();
+        loadScrape(true);
+      }).catch(function (err) {
+        toast(err.message, 'err');
+        loadScrape(true);
+      });
+      break;
+    case 'scrape-match-open':
+      openScrapeMatch(el.getAttribute('data-key'));
+      break;
+    case 'scrape-match-save': {
+      var mkey = el.getAttribute('data-key');
+      var mid = parseInt((($('sm-id') || {}).value || '').trim(), 10);
+      if (isNaN(mid) || mid < 0) { toast('请填写正确的 TMDB ID（纯数字，0 表示恢复自动匹配）', 'warn'); break; }
+      el.disabled = true;
+      el.innerHTML = '<span class="spin"></span>保存中…';
+      api('POST', '/api/scrape/match', { key: mkey, tmdb_id: mid }).then(function () {
+        closeModal();
+        state.scrape.running = true;
+        toast('已按指定 ID 重新刮削', 'ok');
+        renderApp();
+        loadScrape(true);
+      }).catch(function (err) {
+        toast(err.message, 'err');
+        el.disabled = false;
+        el.textContent = '保存并重新刮削';
+      });
+      break;
+    }
+    case 'scrape-cleanup': {
+      var ckey = el.getAttribute('data-key');
+      openConfirm({
+        title: '清理刮削文件',
+        message: '删除本程序为「' + ckey + '」生成的 NFO 与图片？你自己或 TMM 生成的文件不会受影响。',
+        okText: '清理',
+        danger: true,
+        onOk: function () {
+          api('POST', '/api/scrape/cleanup', { key: ckey }).then(function (res) {
+            toast('已清理 ' + (res.removed || 0) + ' 个文件', 'ok');
+            loadScrape(true);
+          }).catch(function (err) { toast(err.message, 'err'); });
+        }
+      });
+      break;
+    }
+    case 'scrape-cleanup-all':
+      openConfirm({
+        title: '清理全部刮削文件',
+        message: '删除本程序为所有目录生成的 NFO 与图片？你自己或 TMM 生成的文件不会受影响。',
+        okText: '全部清理',
+        danger: true,
+        onOk: function () {
+          api('POST', '/api/scrape/cleanup', { all: true }).then(function (res) {
+            toast('已清理 ' + (res.removed || 0) + ' 个文件', 'ok');
+            loadScrape(true);
+          }).catch(function (err) { toast(err.message, 'err'); });
+        }
+      });
+      break;
   }
 }
 
@@ -1563,6 +1792,8 @@ document.addEventListener('input', function (e) {
   else if (t.id === 'set-base') state.settings.base = t.value;
   else if (t.id === 'set-strm') state.settings.strmDir = t.value;
   else if (t.id === 'set-interval') state.settings.interval = t.value;
+  else if (t.id === 'set-scrape-proxy') state.settings.scrapeProxy = t.value;
+  else if (t.id === 'set-scrape-key') state.settings.scrapeKeyDraft = t.value;
   else if (t.id === 'rn-series') { state.rename.series = t.value; scheduleRenamePreview(); }
   else if (t.id === 'rn-season') { state.rename.season = t.value; scheduleRenamePreview(); }
   else if (t.getAttribute && t.getAttribute('data-role') === 'rn-name') {
@@ -1576,6 +1807,8 @@ document.addEventListener('change', function (e) {
   if (t.name === 'play_mode') {
     state.settings.play_mode = t.value;
     renderApp();
+  } else if (t.id === 'set-scrape-enabled') {
+    state.settings.scrapeEnabled = t.checked;
   } else if (t.getAttribute && t.getAttribute('data-role') === 'rn-check') {
     state.rename.checked[t.getAttribute('data-fid')] = t.checked;
     updateRenameButton();

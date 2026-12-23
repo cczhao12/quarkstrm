@@ -205,3 +205,24 @@ func TestBuildPlanOverrides(t *testing.T) {
 		t.Errorf("items = %+v", plan.Items)
 	}
 }
+
+func TestParseEpisodeExported(t *testing.T) {
+	cases := []struct {
+		in      string
+		season  int
+		episode int
+		ok      bool
+	}{
+		{"疾风劲草.S01E12.strm", 1, 12, true},
+		{"疾风劲草.S01E12", 1, 12, true},
+		{"某剧.S02E03.mp4", 2, 3, true},
+		{"某剧.第5集.scn", 0, 5, true},
+		{"Odyssey.4k.strm", 0, 0, false},
+	}
+	for _, c := range cases {
+		s, e, ok := ParseEpisode(c.in)
+		if s != c.season || e != c.episode || ok != c.ok {
+			t.Errorf("ParseEpisode(%q) = (%d,%d,%v), want (%d,%d,%v)", c.in, s, e, ok, c.season, c.episode, c.ok)
+		}
+	}
+}

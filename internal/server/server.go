@@ -50,6 +50,10 @@ type Server struct {
 	probes    map[string]dirProbeEntry
 	playMu    sync.Mutex
 	plays     map[string]*playSession
+	scrapeMu  sync.Mutex
+	scraping  atomic.Bool
+	scrapeQMu sync.Mutex
+	scrapeQ   []pendingScrape
 	stop      chan struct{}
 	lastKeep  time.Time // 上次 Cookie 保活时间（仅后台协程访问）
 }
@@ -175,6 +179,12 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/rename/apply", s.handleRenameApply)
 	s.mux.HandleFunc("GET /api/rename/history", s.handleRenameHistory)
 	s.mux.HandleFunc("POST /api/rename/undo", s.handleRenameUndo)
+
+	// 可选刮削模块（TMDB）
+	s.mux.HandleFunc("GET /api/scrape", s.handleScrapeState)
+	s.mux.HandleFunc("POST /api/scrape/run", s.handleScrapeRun)
+	s.mux.HandleFunc("POST /api/scrape/match", s.handleScrapeMatch)
+	s.mux.HandleFunc("POST /api/scrape/cleanup", s.handleScrapeCleanup)
 
 	// Jellyfin / 播放器端点（靠签名鉴权）
 	s.mux.HandleFunc("GET /s/", s.handleStream)

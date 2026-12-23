@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/cczhao12/quarkstrm/internal/quark"
+	"github.com/cczhao12/quarkstrm/internal/store"
 )
 
 type mockQ struct {
@@ -1086,5 +1087,86 @@ func TestPlayRecordRedirectDedup(t *testing.T) {
 	}
 	if plays := e.app.st.Plays(); len(plays) != 2 {
 		t.Fatalf("redirect episode switch should be 2 records: %+v", plays)
+	}
+}
+
+func TestScrapeConfigAndAPI(t *testing.T) {
+	e := newTestEnv(t)
+
+	// 代理格式校验
+	if code, _, _ := e.do("PUT", "/api/config", map[string]any{
+		"public_base_url": e.baseURL, "play_mode": "proxy", "scan_interval_min": 30, "scrape_proxy": "not a url",
+	}, nil); code != 400 {
+		t.Fatalf("invalid proxy should be 400, got %d", code)
+	}
+	// 保存配置：开启刮削 + Key + 代理；响应不得回传 Key 明文
+	code, cfg, _ := e.do("PUT", "/api/config", map[string]any{
+		"public_base_url": e.baseURL, "play_mode": "proxy", "scan_interval_min": 30,
+		"scrape_enabled": true, "scrape_api_key": "secret-tmdb-key", "scrape_proxy": "http://127.0.0.1:7890",
+	}, nil)
+	if code != 200 || cfg["scrape_enabled"] != true || cfg["scrape_key_set"] != true || cfg["scrape_proxy"] != "http://127.0.0.1:7890" {
+		t.Fatalf("put scrape config = %d %v", code, cfg)
+	}
+	for k, v := range cfg {
+		if s, ok := v.(string); ok && strings.Contains(s, "secret-tmdb-key") {
+			t.Fatalf("config response leaks api key in %s", k)
+		}
+	}
+	// 空 Key 表示保持不变
+	if code, cfg, _ = e.do("PUT", "/api/config", map[string]any{
+		"public_base_url": e.baseURL, "play_mode": "proxy", "scan_interval_min": 30, "scrape_api_key": "", "scrape_enabled": true,
+	}, nil); code != 200 || cfg["scrape_key_set"] != true {
+		t.Fatalf("empty key should keep saved key: %d %v", code, cfg)
+	}
+	if got := e.app.st.Config().ScrapeAPIKey; got != "secret-tmdb-key" {
+		t.Fatalf("saved key mismatch: %q", got)
+	}
+
+	// 刮削记录列表
+	if err := e.app.st.PutScrape(store.ScrapeRecord{Key: "TVs/某剧", Kind: "tv", Query: "某剧", Status: "ambiguous", Message: "多个候选"}); err != nil {
+		t.Fatal(err)
+	}
+	code, stRes, _ := e.do("GET", "/api/scrape", nil, nil)
+	if code != 200 || stRes["enabled"] != true || stRes["key_set"] != true || stRes["running"] != false {
+		t.Fatalf("scrape state = %d %v", code, stRes)
+	}
+	items, _ := stRes["items"].([]any)
+	if len(items) != 1 {
+		t.Fatalf("scrape items = %v", items)
+	}
+	it := items[0].(map[string]any)
+	if it["key"] != "TVs/某剧" || it["status"] != "ambiguous" || it["kind"] != "tv" || it["files"] != float64(0) {
+		t.Fatalf("scrape item = %v", it)
+	}
+
+	// 参数校验
+	if code, _, _ := e.do("POST", "/api/scrape/match", map[string]any{"key": "TVs/某剧", "tmdb_id": -1}, nil); code != 400 {
+		t.Fatalf("negative tmdb id should be 400, got %d", code)
+	}
+	if code, _, _ := e.do("POST", "/api/scrape/match", map[string]any{"key": "Other/不存在", "tmdb_id": 1}, nil); code != 404 {
+		t.Fatalf("unknown library key should be 404, got %d", code)
+	}
+	if code, _, _ := e.do("POST", "/api/scrape/cleanup", map[string]any{}, nil); code != 400 {
+		t.Fatalf("cleanup without key should be 400, got %d", code)
+	}
+	if code, res, _ := e.do("POST", "/api/scrape/cleanup", map[string]any{"all": true}, nil); code != 200 || res["ok"] != true {
+		t.Fatalf("cleanup all = %d %v", code, res)
+	}
+	if _, ok := e.app.st.GetScrape("TVs/某剧"); ok {
+		t.Fatalf("cleanup all should delete scrape records")
+	}
+	// 没有媒体库时手动刮削给出提示
+	if code, _, _ := e.do("POST", "/api/scrape/run", map[string]any{}, nil); code != 400 {
+		t.Fatalf("scrape run without libraries should be 400, got %d", code)
+	}
+
+	// 清除 Key
+	if code, cfg, _ = e.do("PUT", "/api/config", map[string]any{
+		"public_base_url": e.baseURL, "play_mode": "proxy", "scan_interval_min": 30, "scrape_clear_key": true,
+	}, nil); code != 200 || cfg["scrape_key_set"] != false {
+		t.Fatalf("clear key = %d %v", code, cfg)
+	}
+	if code, _, _ := e.do("POST", "/api/scrape/run", map[string]any{}, nil); code != http.StatusPreconditionFailed {
+		t.Fatalf("scrape run without key should be 412, got %d", code)
 	}
 }

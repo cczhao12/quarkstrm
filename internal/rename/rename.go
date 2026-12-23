@@ -287,6 +287,19 @@ func isNoiseToken(tok string) bool {
 	return noiseTokenRe.MatchString(t) || noisePrefixRe.MatchString(t)
 }
 
+// ParseEpisode 从文件名或去扩展名后的名称中识别季与集；季仅在 SxxExx 等显式写法中出现，否则为 0。
+func ParseEpisode(name string) (season, episode int, ok bool) {
+	base := filepath.Base(name)
+	if IsVideo(base) {
+		base = strings.TrimSuffix(base, filepath.Ext(base))
+	}
+	info, ok := parseEpisode(base)
+	if !ok {
+		return 0, 0, false
+	}
+	return info.season, info.ep, true
+}
+
 // FormatName 生成目标文件名。
 func FormatName(series string, season, ep, epEnd int, ext string) string {
 	base := fmt.Sprintf("%s.S%02dE%02d", series, season, ep)

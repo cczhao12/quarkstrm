@@ -93,6 +93,9 @@ func (s *Server) buildConfigResp() map[string]any {
 		"syncing":           s.syncing.Load(),
 		"recent_plays":      plays,
 		"recent_renames":    briefs,
+		"scrape_enabled":    cfg.ScrapeEnabled,
+		"scrape_key_set":    strings.TrimSpace(cfg.ScrapeAPIKey) != "",
+		"scrape_proxy":      cfg.ScrapeProxy,
 	}
 }
 
@@ -108,6 +111,10 @@ func (s *Server) handlePutConfig(w http.ResponseWriter, r *http.Request) {
 		PlayMode        string  `json:"play_mode"`
 		ScanIntervalMin *int    `json:"scan_interval_min"`
 		StrmDir         *string `json:"strm_dir"`
+		ScrapeEnabled   *bool   `json:"scrape_enabled"`
+		ScrapeAPIKey    *string `json:"scrape_api_key"`
+		ScrapeProxy     *string `json:"scrape_proxy"`
+		ScrapeClearKey  bool    `json:"scrape_clear_key"`
 	}
 	if err := readJSON(r, &in); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
@@ -133,6 +140,16 @@ func (s *Server) handlePutConfig(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "自动生成间隔需在 0~1440 分钟之间")
 		return
 	}
+	scrapeProxy := ""
+	if in.ScrapeProxy != nil {
+		scrapeProxy = strings.TrimSpace(*in.ScrapeProxy)
+		if scrapeProxy != "" {
+			if err := validateProxyURL(scrapeProxy); err != nil {
+				writeErr(w, http.StatusBadRequest, err.Error())
+				return
+			}
+		}
+	}
 
 	// 先处理 STRM 目录变更：目录需存在/可创建且可写
 	oldStrmDir := s.st.StrmDir()
@@ -153,6 +170,19 @@ func (s *Server) handlePutConfig(w http.ResponseWriter, r *http.Request) {
 		c.PlayMode = mode
 		if in.ScanIntervalMin != nil {
 			c.ScanIntervalMin = *in.ScanIntervalMin
+		}
+		if in.ScrapeEnabled != nil {
+			c.ScrapeEnabled = *in.ScrapeEnabled
+		}
+		if in.ScrapeProxy != nil {
+			c.ScrapeProxy = scrapeProxy
+		}
+		if in.ScrapeClearKey {
+			c.ScrapeAPIKey = ""
+		} else if in.ScrapeAPIKey != nil {
+			if k := strings.TrimSpace(*in.ScrapeAPIKey); k != "" {
+				c.ScrapeAPIKey = k
+			}
 		}
 		return nil
 	}); err != nil {

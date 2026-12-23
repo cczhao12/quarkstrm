@@ -37,6 +37,10 @@ func (s *Server) doScan(ctx context.Context, lib store.Library, force bool, base
 		}
 		return nil
 	})
+	// 仅在 STRM 有增删改且刮削模块已开启时，后台自动补齐缺失的元数据
+	if sum.Error == "" && sum.Added+sum.Updated+sum.Removed > 0 {
+		s.triggerScrape(lib, "")
+	}
 	return sum
 }
 
@@ -133,6 +137,9 @@ func (s *Server) scanSubtree(w http.ResponseWriter, r *http.Request, libID, subF
 	sum := strm.SyncSubtree(ctx, s.Quark(), s.st, *lib, subFID, subName, force, func(fid, name string) string {
 		return s.streamURL(base, fid, name)
 	})
+	if sum.Error == "" && sum.Added+sum.Updated+sum.Removed > 0 {
+		s.triggerScrape(*lib, scrapeKeyForSubtree(*lib, subName))
+	}
 	showName := subName
 	if i := strings.LastIndex(subName, "/"); i >= 0 {
 		showName = subName[i+1:]
