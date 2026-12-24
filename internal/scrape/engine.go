@@ -836,7 +836,7 @@ func (e *Engine) fillFromEpisodeTranslations(ctx context.Context, tvID, season, 
 	if err != nil || ex == nil {
 		return "detail+translations 请求失败: " + errString(err)
 	}
-	trs := ex.AllTranslations()
+	trs, rawClip := ex.ParseTranslations()
 	var zhBest *EpisodeTranslation
 	zhRank := func(code string) int {
 		switch strings.ToUpper(code) {
@@ -881,7 +881,7 @@ func (e *Engine) fillFromEpisodeTranslations(ctx context.Context, tvID, season, 
 	if ep.StillPath == "" && ex.StillPath != "" {
 		ep.StillPath = ex.StillPath
 	}
-	return fmt.Sprintf("detail接口name=%q, 翻译列表=[%s], 采用后title=%q", ex.Name, strings.Join(summary, ","), ep.Name)
+	return fmt.Sprintf("detail接口name=%q still=%q, 翻译列表=[%s], raw=%s, 采用后title=%q", ex.Name, ex.StillPath, strings.Join(summary, ","), rawClip, ep.Name)
 }
 
 func errString(err error) string {

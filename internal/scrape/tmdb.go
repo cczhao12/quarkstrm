@@ -418,19 +418,57 @@ func (tr EpisodeTranslation) Plot() string {
 
 // EpisodeExtra 是单集详情 + append_to_response=translations 的响应。
 type EpisodeExtra struct {
-	Name         string               `json:"name"`
-	Overview     string               `json:"overview"`
-	StillPath    string               `json:"still_path"`
-	Translations []EpisodeTranslation `json:"translations"`
-	Results      []EpisodeTranslation `json:"results"`
+	Name         string          `json:"name"`
+	Overview     string          `json:"overview"`
+	StillPath    string          `json:"still_path"`
+	Translations json.RawMessage `json:"translations"`
+	Results      json.RawMessage `json:"results"`
 }
 
-// AllTranslations 合并兼容 translations / results 两种返回键。
-func (e *EpisodeExtra) AllTranslations() []EpisodeTranslation {
-	if len(e.Translations) > 0 {
-		return e.Translations
+// ParseTranslations 兼容数组、{results:[...]} 包装、按语言键对象等多种返回形态，返回解析结果与原始片段。
+func (e *EpisodeExtra) ParseTranslations() ([]EpisodeTranslation, string) {
+	raw := e.Translations
+	if len(raw) == 0 {
+		raw = e.Results
 	}
-	return e.Results
+	if len(raw) == 0 {
+		return nil, "(无 translations 字段)"
+	}
+	clip := string(raw)
+	if len(clip) > 600 {
+		clip = clip[:600]
+	}
+	var list []EpisodeTranslation
+	if err := json.Unmarshal(raw, &list); err == nil && list != nil {
+		return list, clip
+	}
+	var wrap map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &wrap); err != nil {
+		return nil, clip
+	}
+	for _, k := range []string{"results", "translations", "items", "data"} {
+		if sub, ok := wrap[k]; ok {
+			if err := json.Unmarshal(sub, &list); err == nil && list != nil {
+				return list, clip
+			}
+		}
+	}
+	// 按语言键索引的对象（如 {"zh-CN":{...},"en-US":{...}}）
+	for key, val := range wrap {
+		var item EpisodeTranslation
+		if err := json.Unmarshal(val, &item); err != nil {
+			continue
+		}
+		if item.ISO6391 == "" {
+			parts := strings.SplitN(key, "-", 2)
+			item.ISO6391 = parts[0]
+			if len(parts) == 2 {
+				item.ISO31661 = parts[1]
+			}
+		}
+		list = append(list, item)
+	}
+	return list, clip
 }
 
 // EpisodeDetailsExtra 获取单集详情与全部语言翻译列表。
