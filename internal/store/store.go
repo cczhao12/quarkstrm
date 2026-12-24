@@ -72,6 +72,9 @@ type Config struct {
 	ScrapeEnabled   bool         `json:"scrape_enabled,omitempty"` // 可选模块：STRM 生成后自动刮削基础元数据（默认关闭）
 	ScrapeAPIKey    string       `json:"scrape_api_key,omitempty"` // TMDB 免费 API Key（v3 auth）
 	ScrapeProxy     string       `json:"scrape_proxy,omitempty"`   // 访问 TMDB 使用的代理，如 http://192.168.6.4:7890
+	JellyfinURL     string       `json:"jellyfin_url,omitempty"`   // Jellyfin 服务端地址，如 http://192.168.6.4:18096
+	JellyfinAPIKey  string       `json:"jellyfin_api_key,omitempty"`
+	JellyfinNotify  bool         `json:"jellyfin_notify,omitempty"` // 刮削任务完成后通知 Jellyfin 扫盘
 }
 
 // ScrapeRecord 是一个剧集/电影目录的刮削结果。

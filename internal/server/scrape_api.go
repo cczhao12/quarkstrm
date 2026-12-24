@@ -138,11 +138,13 @@ func (s *Server) startScrapeJobs(jobs []scrapeJob, prepare func() error) error {
 				cancel()
 				log.Printf("刮削完成（%s）：处理 %d 个条目", j.reason, len(recs))
 			}
-			// 处理运行期间排队的自动刮削任务
+			// 处理运行期间排队的自动刮削任务（含批量任务的全部目录）
 			next, ok := s.popPendingScrape()
 			if !ok {
 				s.scraping.Store(false)
 				s.scrapeMu.Unlock()
+				// 所有刮削任务结束后再通知 Jellyfin 扫盘，批量刮削不会每个目录扫一次
+				s.notifyJellyfin()
 				return
 			}
 			jobs = []scrapeJob{{libs: next.libs, onlyKey: next.key, force: false, reason: "自动补刮"}}

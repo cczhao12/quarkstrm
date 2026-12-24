@@ -169,7 +169,7 @@ var state = {
   picker: { open: false, loading: false, error: '', entries: [], trail: [{ fid: '0', name: '夸克网盘' }] },
   rename: defaultRename(),
   scrape: { loaded: false, loading: false, running: false, enabled: false, keySet: false, proxy: '', items: [], error: '', timer: null, sort: { key: 'updated_at', dir: 'desc' }, expanded: {} },
-  settings: { base: '', strmDir: '', play_mode: 'proxy', interval: '30', cookieDraft: '', scrapeEnabled: false, scrapeProxy: '' },
+  settings: { base: '', strmDir: '', play_mode: 'proxy', interval: '30', cookieDraft: '', scrapeEnabled: false, scrapeProxy: '', jellyfinUrl: '', jellyfinKeyDraft: '', jellyfinNotify: false },
   confirm: null,
   editLib: null,
   qr: null
@@ -219,6 +219,8 @@ function syncSettingsFromConfig() {
   state.settings.interval = String(c.scan_interval_min == null ? 30 : c.scan_interval_min);
   state.settings.scrapeEnabled = c.scrape_enabled === true;
   state.settings.scrapeProxy = c.scrape_proxy || '';
+  state.settings.jellyfinUrl = c.jellyfin_url || '';
+  state.settings.jellyfinNotify = c.jellyfin_notify === true;
 }
 
 function checkAccount(silent) {
@@ -1404,7 +1406,14 @@ function pageSettings() {
     '<label class="radio-card ' + (s.play_mode === 'proxy' ? 'on' : '') + '"><input type="radio" name="play_mode" value="proxy"' + (s.play_mode === 'proxy' ? ' checked' : '') + '><div><div class="t">服务端代理（推荐）</div><div class="d">QuarkStrm 从夸克取流再转发给 Jellyfin。不需要 VIP，兼容性最好；流量经过本机上下行；已内置分块新连接加速，无 VIP 实测可达 10MB/s 以上。</div></div></label>' +
     '<label class="radio-card ' + (s.play_mode === 'redirect' ? 'on' : '') + '"><input type="radio" name="play_mode" value="redirect"' + (s.play_mode === 'redirect' ? ' checked' : '') + '><div><div class="t">302 直连</div><div class="d">服务端 302 重定向到夸克 CDN，由播放器直接取流，不占本机带宽。适合有夸克 SVIP、且播放器能跟随直链的客户端；若夸克 CDN 校验 Cookie/UA，可能 403，此时请用代理模式。</div></div></label>' +
     '</div></div>');
-  h.push('<div class="field mt16" style="max-width:260px"><label>自动生成间隔（分钟，0 为关闭）</label><input class="input" id="set-interval" type="number" min="0" max="1440" value="' + esc(s.interval) + '"><div class="hint">后台每隔这么久自动重新生成已启用的媒体库：发现夸克里新增/删除的视频并更新本地 .strm（只读取网盘目录，不会修改或删除夸克里的文件）。填 0 关闭自动生成，仍可随时手动点「生成STRM」。</div></div>');
+  h.push('<div class="grid-2 mt16" style="align-items:start">');
+  h.push('<div class="field"><label>自动生成间隔（分钟，0 为关闭）</label><input class="input" id="set-interval" type="number" min="0" max="1440" value="' + esc(s.interval) + '"><div class="hint">后台每隔这么久自动重新生成已启用的媒体库：发现夸克里新增/删除的视频并更新本地 .strm（只读取网盘目录，不会修改或删除夸克里的文件）。填 0 关闭自动生成，仍可随时手动点「生成STRM」。</div></div>');
+  h.push('<div class="field"><label>Jellyfin 地址</label><input class="input" id="set-jellyfin-url" value="' + esc(s.jellyfinUrl) + '" placeholder="http://192.168.6.4:18096"><div class="hint">Jellyfin 服务端地址，需能从 QuarkStrm（或容器）访问。</div>' +
+    '<div class="field mt12"><label>Jellyfin API Key</label><input class="input" id="set-jellyfin-key" type="password" autocomplete="off" value="' + esc(s.jellyfinKeyDraft || '') + '" placeholder="' + (c.jellyfin_key_set ? '已保存（留空保持不变）' : 'Jellyfin 后台 → 控制台 → API 密钥 → 新建') + '">' +
+    (c.jellyfin_key_set ? '<div class="row"><span class="hint">已保存 Key</span><button class="btn ghost sm" data-action="jellyfin-clear-key">' + icon('trash') + '清除已保存的 Key</button></div>' : '') + '</div>' +
+    '<label class="row mt12" style="cursor:pointer"><input type="checkbox" id="set-jellyfin-notify"' + (s.jellyfinNotify ? ' checked' : '') + '><span>刮削任务完成后通知 Jellyfin 自动扫盘</span></label>' +
+    '<div class="hint">开启后，每次刮削任务全部结束会调用 Jellyfin「刷新媒体库」；批量刮削会在所有勾选目录都完成后只通知一次。需先填写 Jellyfin 地址与 API Key。Key 只保存在本机 data/config.json。</div></div>');
+  h.push('</div>');
   h.push('<div class="row mt16"><button class="btn primary" id="save-settings-btn" data-action="save-settings">保存设置</button></div>');
   h.push('</div>');
 
@@ -1464,6 +1473,23 @@ function clearScrapeKey() {
     }
   });
 }
+function clearJellyfinKey() {
+  openConfirm({
+    title: '清除 Jellyfin API Key',
+    message: '清除后将关闭「刮削后通知 Jellyfin 扫盘」，不再自动通知 Jellyfin 刷新媒体库。确定清除吗？',
+    okText: '清除',
+    danger: true,
+    onOk: function () {
+      api('PUT', '/api/config', { jellyfin_clear_key: true }).then(function (cfg) {
+        state.config = cfg;
+        state.settings.jellyfinKeyDraft = '';
+        syncSettingsFromConfig();
+        toast('已清除 Jellyfin API Key', 'ok');
+        renderApp();
+      }).catch(function (err) { toast(err.message, 'err'); });
+    }
+  });
+}
 function saveScrapeSettings() {
   var enabled = !!($('set-scrape-enabled') && $('set-scrape-enabled').checked);
   var apiKey = (($('set-scrape-key') || {}).value || '').trim();
@@ -1494,16 +1520,25 @@ function saveSettings() {
   if (isNaN(interval) || interval < 0) interval = 0;
   var oldDir = (state.config && state.config.strm_dir) || '';
   var dirChanged = strmDir !== '' && strmDir !== oldDir;
+  var jfUrl = (($('set-jellyfin-url') || {}).value || '').trim();
+  var jfKey = (($('set-jellyfin-key') || {}).value || '').trim();
+  var jfNotify = !!($('set-jellyfin-notify') && $('set-jellyfin-notify').checked);
+  var jfKeySet = !!(state.config && state.config.jellyfin_key_set);
+  if (jfNotify && (!jfUrl || (!jfKeySet && !jfKey))) { toast('开启通知 Jellyfin 扫盘前请先填写 Jellyfin 地址和 API Key', 'warn'); return; }
   // 只提交本卡片的字段：后端按字段部分更新，不会影响自动刮削等其它配置
-  var payload = { public_base_url: base, play_mode: state.settings.play_mode, scan_interval_min: interval };
+  var payload = { public_base_url: base, play_mode: state.settings.play_mode, scan_interval_min: interval, jellyfin_url: jfUrl, jellyfin_notify: jfNotify };
   if (strmDir !== '') payload.strm_dir = strmDir;
+  if (jfKey) payload.jellyfin_api_key = jfKey;
   state.settings.base = base;
   state.settings.strmDir = strmDir;
   state.settings.interval = String(interval);
+  state.settings.jellyfinUrl = jfUrl;
+  state.settings.jellyfinNotify = jfNotify;
   var btn = $('save-settings-btn');
   if (btn) { btn.disabled = true; btn.innerHTML = '<span class="spin"></span> 保存中…'; }
   api('PUT', '/api/config', payload).then(function (cfg) {
     state.config = cfg;
+    state.settings.jellyfinKeyDraft = '';
     syncSettingsFromConfig();
     if (dirChanged) toast('设置已保存。STRM 输出目录已更换，请到「媒体库」点「生成STRM」在新目录重新生成', 'ok');
     else toast('设置已保存', 'ok');
@@ -2025,6 +2060,9 @@ function handleAction(a, id, el, ev) {
     case 'scrape-clear-key':
       clearScrapeKey();
       break;
+    case 'jellyfin-clear-key':
+      clearJellyfinKey();
+      break;
     case 'scrape-reload':
       loadScrape();
       break;
@@ -2144,6 +2182,8 @@ document.addEventListener('input', function (e) {
   else if (t.id === 'set-base') state.settings.base = t.value;
   else if (t.id === 'set-strm') state.settings.strmDir = t.value;
   else if (t.id === 'set-interval') state.settings.interval = t.value;
+  else if (t.id === 'set-jellyfin-url') state.settings.jellyfinUrl = t.value;
+  else if (t.id === 'set-jellyfin-key') state.settings.jellyfinKeyDraft = t.value;
   else if (t.id === 'set-scrape-proxy') state.settings.scrapeProxy = t.value;
   else if (t.id === 'set-scrape-key') state.settings.scrapeKeyDraft = t.value;
   else if (t.id === 'rn-series') { state.rename.series = t.value; scheduleRenamePreview(); }
@@ -2161,6 +2201,8 @@ document.addEventListener('change', function (e) {
     renderApp();
   } else if (t.id === 'set-scrape-enabled') {
     state.settings.scrapeEnabled = t.checked;
+  } else if (t.id === 'set-jellyfin-notify') {
+    state.settings.jellyfinNotify = t.checked;
   } else if (t.getAttribute && t.getAttribute('data-role') === 'rn-check') {
     state.rename.checked[t.getAttribute('data-fid')] = t.checked;
     updateRenameButton();

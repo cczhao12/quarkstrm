@@ -103,6 +103,9 @@ func (s *Server) buildConfigResp() map[string]any {
 		"scrape_enabled":    cfg.ScrapeEnabled,
 		"scrape_key_set":    strings.TrimSpace(cfg.ScrapeAPIKey) != "",
 		"scrape_proxy":      cfg.ScrapeProxy,
+		"jellyfin_url":      cfg.JellyfinURL,
+		"jellyfin_key_set":  strings.TrimSpace(cfg.JellyfinAPIKey) != "",
+		"jellyfin_notify":   cfg.JellyfinNotify,
 	}
 }
 
@@ -123,6 +126,10 @@ func (s *Server) handlePutConfig(w http.ResponseWriter, r *http.Request) {
 		ScrapeAPIKey    *string `json:"scrape_api_key"`
 		ScrapeProxy     *string `json:"scrape_proxy"`
 		ScrapeClearKey  bool    `json:"scrape_clear_key"`
+		JellyfinURL     *string `json:"jellyfin_url"`
+		JellyfinAPIKey  *string `json:"jellyfin_api_key"`
+		JellyfinNotify  *bool   `json:"jellyfin_notify"`
+		JellyfinClear   bool    `json:"jellyfin_clear_key"`
 	}
 	if err := readJSON(r, &in); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
@@ -165,6 +172,37 @@ func (s *Server) handlePutConfig(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	var jfURL string
+	if in.JellyfinURL != nil {
+		jfURL = strings.TrimRight(strings.TrimSpace(*in.JellyfinURL), "/")
+		if jfURL != "" {
+			u, err := url.ParseRequestURI(jfURL)
+			if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+				writeErr(w, http.StatusBadRequest, "Jellyfin 地址格式不正确，应类似 http://192.168.6.4:18096")
+				return
+			}
+		}
+	}
+	curCfg := s.st.Config()
+	effJFURL := curCfg.JellyfinURL
+	if in.JellyfinURL != nil {
+		effJFURL = jfURL
+	}
+	effJFKey := strings.TrimSpace(curCfg.JellyfinAPIKey)
+	if in.JellyfinClear {
+		effJFKey = ""
+	} else if in.JellyfinAPIKey != nil {
+		if k := strings.TrimSpace(*in.JellyfinAPIKey); k != "" {
+			effJFKey = k
+		}
+	}
+	if in.JellyfinNotify != nil && *in.JellyfinNotify {
+		if effJFURL == "" || effJFKey == "" {
+			writeErr(w, http.StatusBadRequest, "开启「刮削后通知 Jellyfin 扫盘」前请先填写 Jellyfin 地址和 API Key")
+			return
+		}
+	}
+
 	// 先处理 STRM 目录变更：目录需存在/可创建且可写
 	oldStrmDir := s.st.StrmDir()
 	strmChanged := false
@@ -201,6 +239,20 @@ func (s *Server) handlePutConfig(w http.ResponseWriter, r *http.Request) {
 			if k := strings.TrimSpace(*in.ScrapeAPIKey); k != "" {
 				c.ScrapeAPIKey = k
 			}
+		}
+		if in.JellyfinURL != nil {
+			c.JellyfinURL = jfURL
+		}
+		if in.JellyfinClear {
+			c.JellyfinAPIKey = ""
+			c.JellyfinNotify = false
+		} else if in.JellyfinAPIKey != nil {
+			if k := strings.TrimSpace(*in.JellyfinAPIKey); k != "" {
+				c.JellyfinAPIKey = k
+			}
+		}
+		if in.JellyfinNotify != nil {
+			c.JellyfinNotify = *in.JellyfinNotify
 		}
 		return nil
 	}); err != nil {

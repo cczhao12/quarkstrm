@@ -1394,3 +1394,121 @@ func TestConfigPartialUpdate(t *testing.T) {
 		t.Fatalf("invalid play mode should be 400, got %d", code)
 	}
 }
+
+func TestJellyfinNotifyConfigAndBatchScrapeOnce(t *testing.T) {
+	e := newTestEnv(t)
+
+	// 未填地址/Key 时不能开启通知
+	if code, _, _ := e.do("PUT", "/api/config", map[string]any{"jellyfin_notify": true}, nil); code != 400 {
+		t.Fatalf("notify without url/key should be 400, got %d", code)
+	}
+	if code, _, _ := e.do("PUT", "/api/config", map[string]any{"jellyfin_url": "not a url"}, nil); code != 400 {
+		t.Fatalf("invalid jellyfin url should be 400, got %d", code)
+	}
+
+	var mu sync.Mutex
+	refreshes := 0
+	var gotMethod, gotPath, gotToken string
+	jf := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		refreshes++
+		gotMethod, gotPath, gotToken = r.Method, r.URL.Path, r.Header.Get("X-Emby-Token")
+		mu.Unlock()
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer jf.Close()
+
+	// 保存 Jellyfin 地址 + Key + 开关；响应不回传 Key 明文
+	code, cfg, _ := e.do("PUT", "/api/config", map[string]any{
+		"public_base_url": e.baseURL, "play_mode": "proxy", "scan_interval_min": 30,
+		"scrape_api_key": "secret-tmdb-key", "scrape_proxy": "http://127.0.0.1:1",
+		"jellyfin_url": jf.URL + "/", "jellyfin_api_key": "secret-jf-key", "jellyfin_notify": true,
+	}, nil)
+	if code != 200 || cfg["jellyfin_url"] != jf.URL || cfg["jellyfin_key_set"] != true || cfg["jellyfin_notify"] != true {
+		t.Fatalf("put jellyfin config = %d %v", code, cfg)
+	}
+	for k, v := range cfg {
+		if s, ok := v.(string); ok && strings.Contains(s, "secret-jf-key") {
+			t.Fatalf("config response leaks jellyfin key in %s", k)
+		}
+	}
+	// 空 Key 保持原值
+	if code, cfg, _ = e.do("PUT", "/api/config", map[string]any{"jellyfin_api_key": ""}, nil); code != 200 || cfg["jellyfin_key_set"] != true {
+		t.Fatalf("empty jellyfin key should keep saved key: %d %v", code, cfg)
+	}
+
+	const libID = "jflib"
+	if err := e.app.st.Update(func(c *store.Config) error {
+		c.Libraries = append(c.Libraries, store.Library{ID: libID, Name: "jf", LocalSubdir: "jf"})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, sub := range []string{"剧A", "剧B"} {
+		dir := filepath.Join(e.app.st.StrmDir(), "jf", sub)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, sub+".S01E01.strm"), []byte("http://x/1\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// 批量刮削两个目录：全部结束后只通知 Jellyfin 一次
+	code, res, _ := e.do("POST", "/api/scrape/folders", map[string]any{"items": []map[string]any{
+		{"library_id": libID, "sub_name": "剧A"},
+		{"library_id": libID, "sub_name": "剧B"},
+	}}, nil)
+	if code != 200 || res["started"] != true {
+		t.Fatalf("batch scrape = %d %v", code, res)
+	}
+	deadline := time.Now().Add(8 * time.Second)
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		n := refreshes
+		mu.Unlock()
+		if n > 0 {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	// 等一小段时间确认不会重复通知
+	time.Sleep(150 * time.Millisecond)
+	mu.Lock()
+	n, method, path, token := refreshes, gotMethod, gotPath, gotToken
+	mu.Unlock()
+	if n != 1 {
+		t.Fatalf("batch scrape should notify jellyfin exactly once after all jobs, got %d", n)
+	}
+	if method != http.MethodPost || path != "/Library/Refresh" || token != "secret-jf-key" {
+		t.Fatalf("jellyfin request = %s %s token=%q", method, path, token)
+	}
+
+	// 关闭开关后不再通知
+	if code, _, _ := e.do("PUT", "/api/config", map[string]any{"jellyfin_notify": false}, nil); code != 200 {
+		t.Fatalf("disable notify = %d", code)
+	}
+	code, res, _ = e.do("POST", "/api/scrape/folder", map[string]any{"library_id": libID, "sub_name": "剧A"}, nil)
+	if code != 200 || res["started"] != true {
+		t.Fatalf("single folder scrape = %d %v", code, res)
+	}
+	waitFor(t, 8*time.Second, func() bool { return !e.app.scraping.Load() })
+	time.Sleep(200 * time.Millisecond)
+	mu.Lock()
+	n = refreshes
+	mu.Unlock()
+	if n != 1 {
+		t.Fatalf("notify disabled should not call jellyfin again, got %d", n)
+	}
+}
+
+func waitFor(t *testing.T, d time.Duration, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(d)
+	for time.Now().Before(deadline) {
+		if cond() {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("condition not met within %v", d)
+}
