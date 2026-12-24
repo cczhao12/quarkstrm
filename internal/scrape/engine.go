@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -757,6 +758,7 @@ func (e *Engine) applyTV(ctx context.Context, c candidate, d *TVDetails, rec *st
 	}
 	hadWarnBefore := len(*warns)
 	firstRuntime := 0
+	var diagNotes []string
 	for _, sn := range seasonOrder {
 		if ctx.Err() != nil {
 			*warns = append(*warns, "已取消")
@@ -797,6 +799,12 @@ func (e *Engine) applyTV(ctx context.Context, c candidate, d *TVDetails, rec *st
 					ep.StillPath = still
 				}
 			}
+			// 季列表接口给的标题为占位时，查单集全部翻译回退中文正式标题，并留存原始对比摘要到 rec.Diag
+			if isPlaceholderEpTitle(ep.Name) {
+				if info := e.fillFromEpisodeTranslations(ctx, d.ID, sn, lf.Episode, &ep); info != "" {
+					diagNotes = append(diagNotes, fmt.Sprintf("S%02dE%02d %s", sn, lf.Episode, info))
+				}
+			}
 			if enEp, ok := enByNum[lf.Episode]; ok {
 				fillEpisodeFromEnglish(&ep, enEp)
 			}
@@ -815,10 +823,68 @@ func (e *Engine) applyTV(ctx context.Context, c candidate, d *TVDetails, rec *st
 	if _, err := e.writeIfMissing(path.Join(c.DirRel, "tvshow.nfo"), BuildTVShowNFO(d, now), rec); err != nil {
 		*warns = append(*warns, "写入 tvshow.nfo 失败: "+err.Error())
 	}
+	rec.Diag = strings.Join(diagNotes, " | ")
 	if len(*warns) > hadWarnBefore {
 		return StatusPartial
 	}
 	return StatusOK
+}
+
+// fillFromEpisodeTranslations 用单集翻译列表补齐占位的标题（优先中文 zh 的非占位名），返回原始字段诊断摘要。
+func (e *Engine) fillFromEpisodeTranslations(ctx context.Context, tvID, season, episode int, ep *Episode) string {
+	ex, err := e.TMDB.EpisodeDetailsExtra(ctx, tvID, season, episode)
+	if err != nil || ex == nil {
+		return "detail+translations 请求失败: " + errString(err)
+	}
+	trs := ex.AllTranslations()
+	var zhBest *EpisodeTranslation
+	zhRank := func(code string) int {
+		switch strings.ToUpper(code) {
+		case "CN":
+			return 0
+		case "SG":
+			return 1
+		case "":
+			return 2
+		}
+		return 3
+	}
+	var summary []string
+	for i := range trs {
+		t := &trs[i]
+		tag := t.ISO6391 + "-" + t.ISO31661
+		summary = append(summary, tag+"="+strconv.Quote(t.Title()))
+		if strings.EqualFold(t.ISO6391, "zh") {
+			title := strings.TrimSpace(t.Title())
+			if !isPlaceholderEpTitle(title) {
+				if zhBest == nil || zhRank(t.ISO31661) < zhRank(zhBest.ISO31661) {
+					zhBest = t
+				}
+			}
+		}
+	}
+	if isPlaceholderEpTitle(ep.Name) && zhBest != nil {
+		ep.Name = strings.TrimSpace(zhBest.Title())
+	}
+	if ep.Overview == "" {
+		for _, t := range trs {
+			if strings.EqualFold(t.ISO6391, "zh") && strings.TrimSpace(t.Plot()) != "" {
+				ep.Overview = t.Plot()
+				break
+			}
+		}
+	}
+	if ep.StillPath == "" && ex.StillPath != "" {
+		ep.StillPath = ex.StillPath
+	}
+	return fmt.Sprintf("detail接口name=%q, 翻译列表=[%s], 采用后title=%q", ex.Name, strings.Join(summary, ","), ep.Name)
+}
+
+func errString(err error) string {
+	if err == nil {
+		return "空响应"
+	}
+	return err.Error()
 }
 
 func (e *Engine) fallbackEpisodeStill(ctx context.Context, tvID, season, episode int) (string, bool) {

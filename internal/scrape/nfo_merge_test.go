@@ -175,3 +175,30 @@ func TestScrapeSecondRunBackfillsMissingFields(t *testing.T) {
 		t.Errorf("已有用户海报被改动: %q", got)
 	}
 }
+
+func TestFillFromEpisodeTranslationsFallback(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/3/tv/233970/season/1/episode/15", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("append_to_response") != "translations" {
+			t.Errorf("期望 append_to_response=translations，实际 %s", r.URL.RawQuery)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":101,"name":"第 15 集","overview":"","translations":[
+			{"iso_639_1":"zh","iso_3166_1":"CN","name":"中文(简体)","data":{"name":"第 15 集","overview":""}},
+			{"iso_639_1":"zh","iso_3166_1":"TW","name":"中文(繁體)","data":{"name":"三年之约，佶升复归","overview":"台标简介"}}
+		]}`))
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	tmdb, _ := NewTMDB("k", "")
+	tmdb.SetEndpoints(srv.URL+"/3", srv.URL+"/t/p/original")
+	eng := NewEngine(tmdb, "", nil)
+	ep := Episode{EpisodeNumber: 15, Name: "第 15 集"}
+	info := eng.fillFromEpisodeTranslations(context.Background(), 233970, 1, 15, &ep)
+	if ep.Name != "三年之约，佶升复归" || ep.Overview != "台标简介" {
+		t.Fatalf("翻译回退未生效: ep=%+v\ninfo=%s", ep, info)
+	}
+	if !strings.Contains(info, "zh-TW") || !strings.Contains(info, "三年之约") {
+		t.Errorf("诊断摘要未包含原始翻译值: %s", info)
+	}
+}

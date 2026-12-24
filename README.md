@@ -259,6 +259,7 @@ CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "-s -w" -o d
 
 ## 版本记录
 
+- **v0.1.27**：分集标题在季列表接口中为占位（空或「第 N 集」）时，自动调单集 `append_to_response=translations` 获取全部语言翻译，优先用中文（zh-CN 优先）非占位翻译回退标题并补空简介；诊断原始对比摘要随 `/api/scrape` 记录以 `diag` 字段返回（不在页面展示）。
 - **v0.1.26**：TMDB JSON 请求统一附带每次唯一的 `cb` 时间戳参数穿透 CDN 旧缓存（不缓存 API 响应），规避热播剧刚补录的标题/剧照在公共 API 边缘缓存滞后导致的「重刮仍是旧数据」；图片下载地址不变。
 - **v0.1.25**：刮削元数据补全与准确性改进：① QS 自有 v2 NFO 在后续普通刮削/自动补刮中自动补齐空简介、空缩略图、评分与时长，并将「第 N 集」等占位标题替换为 TMDB 补录后的正式标题（保留用户手改的非占位内容、原 dateadded 与 TMM 文件）；② 分集 `still_path` 为空时按需回退请求 TMDB 单集剧照库补图并下载；③ 单集 NFO 不再拿剧集级演员/导演冒充分集人员（演员与剧集导演保留在 `tvshow.nfo`），去掉与 `title` 重复的 `<originaltitle>`；④ `tvshow.nfo` 在剧集 `episode_run_time` 为空时用单集时长回填 `runtime`，无评分时不再输出空 `<ratings>` 节点；⑤ Release 自动生成变更说明。升级后若想刷新已生成的单集导演/演员块，点一次该目录的「重新刮削」并在 Jellyfin 刷新该剧元数据（勾替换）即可。
 

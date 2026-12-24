@@ -89,6 +89,7 @@ type ScrapeRecord struct {
 	Status    string   `json:"status"` // ok / partial / ambiguous / notfound / error
 	Message   string   `json:"message,omitempty"`
 	Files     []string `json:"files,omitempty"` // 由本程序写入的文件（相对 STRM 根目录），清理时只删这些
+	Diag      string   `json:"diag,omitempty"`  // 内部诊断摘要（如占位标题的翻译列表原始值），仅接口返回，不在页面展示
 	UpdatedAt int64    `json:"updated_at"`
 }
 

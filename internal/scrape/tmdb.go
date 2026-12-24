@@ -390,6 +390,61 @@ func (t *TMDB) EpisodeImages(ctx context.Context, id, season, episode int) (*Epi
 	return &out, nil
 }
 
+// EpisodeTranslation 是一条分集翻译记录（兼容 data.name 与顶层 name 两种结构）。
+type EpisodeTranslation struct {
+	ISO6391  string `json:"iso_639_1"`
+	ISO31661 string `json:"iso_3166_1"`
+	Name     string `json:"name"`
+	Data     struct {
+		Name     string `json:"name"`
+		Overview string `json:"overview"`
+	} `json:"data"`
+	OverviewText string `json:"overview"`
+}
+
+func (tr EpisodeTranslation) Title() string {
+	if strings.TrimSpace(tr.Data.Name) != "" {
+		return tr.Data.Name
+	}
+	return tr.Name
+}
+
+func (tr EpisodeTranslation) Plot() string {
+	if tr.Data.Overview != "" {
+		return tr.Data.Overview
+	}
+	return tr.OverviewText
+}
+
+// EpisodeExtra 是单集详情 + append_to_response=translations 的响应。
+type EpisodeExtra struct {
+	Name         string               `json:"name"`
+	Overview     string               `json:"overview"`
+	StillPath    string               `json:"still_path"`
+	Translations []EpisodeTranslation `json:"translations"`
+	Results      []EpisodeTranslation `json:"results"`
+}
+
+// AllTranslations 合并兼容 translations / results 两种返回键。
+func (e *EpisodeExtra) AllTranslations() []EpisodeTranslation {
+	if len(e.Translations) > 0 {
+		return e.Translations
+	}
+	return e.Results
+}
+
+// EpisodeDetailsExtra 获取单集详情与全部语言翻译列表。
+func (t *TMDB) EpisodeDetailsExtra(ctx context.Context, id, season, episode int) (*EpisodeExtra, error) {
+	q := url.Values{}
+	q.Set("append_to_response", "translations")
+	var out EpisodeExtra
+	p := fmt.Sprintf("/tv/%d/season/%d/episode/%d", id, season, episode)
+	if err := t.getJSON(ctx, p, q, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 type releaseDateItem struct {
 	Certification string `json:"certification"`
 	Type          int    `json:"type"`
