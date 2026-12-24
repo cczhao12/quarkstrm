@@ -188,6 +188,7 @@ type scrapeItemBrief struct {
 	Status    string `json:"status"`
 	Message   string `json:"message,omitempty"`
 	Files     int    `json:"files"`
+	Diag      string `json:"diag,omitempty"`
 	UpdatedAt int64  `json:"updated_at"`
 }
 
@@ -201,7 +202,7 @@ func (s *Server) handleScrapeState(w http.ResponseWriter, r *http.Request) {
 			Key: rec.Key, Kind: rec.Kind, Query: rec.Query,
 			ManualID: rec.ManualID, MatchedID: rec.MatchedID,
 			Title: rec.Title, Year: rec.Year, Status: rec.Status, Message: rec.Message,
-			Files: len(rec.Files), UpdatedAt: rec.UpdatedAt,
+			Files: len(rec.Files), Diag: rec.Diag, UpdatedAt: rec.UpdatedAt,
 		})
 	}
 	sort.Slice(items, func(i, j int) bool { return items[i].Key < items[j].Key })

@@ -863,8 +863,12 @@ func (e *Engine) fillFromEpisodeTranslations(ctx context.Context, tvID, season, 
 			}
 		}
 	}
-	if isPlaceholderEpTitle(ep.Name) && zhBest != nil {
-		ep.Name = strings.TrimSpace(zhBest.Title())
+	if isPlaceholderEpTitle(ep.Name) {
+		if dn := strings.TrimSpace(ex.Name); !isPlaceholderEpTitle(dn) {
+			ep.Name = dn
+		} else if zhBest != nil {
+			ep.Name = strings.TrimSpace(zhBest.Title())
+		}
 	}
 	if ep.Overview == "" {
 		for _, t := range trs {
