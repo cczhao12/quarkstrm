@@ -75,6 +75,8 @@ func (t *TMDB) getJSONLang(ctx context.Context, path string, q url.Values, lang 
 	}
 	q.Set("api_key", t.apiKey)
 	q.Set("language", lang)
+	// 每次请求带唯一参数穿透 CDN 缓存：避免热播剧刚补录的数据在公共 API 缓存里滞后（QS 刮削请求量小，不做结果缓存）
+	q.Set("cb", strconv.FormatInt(time.Now().UnixNano(), 10))
 	u := t.apiBase + path + "?" + q.Encode()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
