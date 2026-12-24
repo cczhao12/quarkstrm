@@ -321,3 +321,36 @@ body.col-resizing,body.col-resizing *{cursor:col-resize !important;user-select:n
 .notice-compact .notice-body{display:flex;align-items:center;justify-content:space-between;gap:16px;margin-top:5px}
 .notice-compact .notice-body .hint{line-height:1.5;min-width:0}
 .notice-compact .notice-body .btn{flex:0 0 auto}
+
+/* ---------- 设置页紧凑布局 ---------- */
+.settings-page .card{padding:18px 20px}
+.settings-page .card + .card{margin-top:14px}
+.settings-page .card-title{margin-bottom:12px;padding-bottom:10px;border-bottom:1px solid var(--line)}
+.settings-page .card-title .set-title{display:flex;align-items:center;gap:10px;flex-wrap:wrap;min-width:0}
+.settings-page .field{gap:5px}
+.settings-page .field > label{font-size:12.5px}
+.settings-page .hint{font-size:12px;line-height:1.5}
+.settings-page .textarea{min-height:62px}
+.set-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px 18px;align-items:start}
+.set-grid .span-2{grid-column:1/-1}
+.set-foot{display:flex;align-items:center;justify-content:space-between;gap:14px;margin-top:14px;padding-top:12px;border-top:1px solid var(--line);flex-wrap:wrap}
+.set-foot.end{justify-content:flex-end}
+.set-foot .hint{flex:1;min-width:220px}
+.set-foot .set-help{flex:1;min-width:240px;margin:0;padding:7px 12px;border-radius:10px}
+.set-foot .set-help ol{margin:6px 0 2px}
+.input-row{display:flex;align-items:center;gap:6px}
+.input-row .input{flex:1;min-width:0}
+.check-tile,.check-row{display:flex;align-items:flex-start;gap:10px;cursor:pointer;border:1px solid var(--line);border-radius:10px;padding:9px 12px;background:var(--panel-2);transition:border-color .15s}
+.check-tile:hover,.check-row:hover{border-color:var(--brand)}
+.check-tile input,.check-row input{margin-top:2px;flex-shrink:0}
+.check-tile .t,.check-row .t{font-weight:600;font-size:13px;line-height:1.45}
+.check-tile .d,.check-row .d{font-size:12px;color:var(--muted);line-height:1.5;margin-top:2px}
+.settings-page .radio-card{padding:10px 12px;border-radius:10px;gap:8px}
+.settings-page .radio-card .t{font-size:13px}
+.settings-page .radio-card .d{font-size:12px;line-height:1.5;margin-top:1px}
+.set-about .kv{padding:2px 0;align-items:baseline}
+.set-about .kv .k{min-width:70px}
+@media (max-width:900px){
+  .set-grid{grid-template-columns:1fr}
+  .set-grid .span-2{grid-column:auto}
+}

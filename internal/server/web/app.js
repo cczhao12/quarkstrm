@@ -1379,62 +1379,61 @@ function pageSettings() {
   var ok = c.cookie_set && acct && acct.ok;
   var s = state.settings;
   var h = [];
-  h.push('<div class="page-head"><div><h1>设置</h1><p class="sub">夸克账号、STRM 输出目录与播放设置。</p></div></div>');
+  h.push('<div class="settings-page">');
+  h.push('<div class="page-head"><div><h1>设置</h1><p class="sub">夸克账号、STRM 输出目录、刮削与 Jellyfin 联动。</p></div></div>');
 
   // 夸克账号
-  h.push('<div class="card"><div class="card-title"><h2>夸克账号</h2>' +
+  h.push('<section class="card set-card"><div class="card-title"><div class="set-title"><h2>夸克账号</h2>' +
     (ok ? '<span class="badge ok">已连接 · ' + esc(acct.nickname) + '</span>' : (c.cookie_set ? '<span class="badge danger">登录可能已失效</span>' : '<span class="badge muted">未连接</span>')) +
-    '</div>');
-  h.push('<div class="row"><button class="btn ghost sm" data-action="check-account">' + icon('refresh') + '检查账号</button><button class="btn ghost sm" data-action="qr-open">' + icon('shield') + '扫码登录（实验性）</button></div>');
-  h.push('<div class="field mt16"><label>夸克 Cookie</label><textarea class="textarea" id="cookie-input" placeholder="粘贴以 __pus= 开头的完整 Cookie，例如：__pus=xxx; __puus=xxx; __kps=xxx; __uid=xxx; ...">' + esc(s.cookieDraft || '') + '</textarea>' +
-    '<div class="hint">Cookie 会先向夸克验证，有效后加密保存在本机数据目录，不会上传到任何第三方。程序会自动保存夸克轮换后的登录凭据（__puus）并定时保活，通常可长期有效；若改过夸克密码或主动退出登录导致失效，重新粘贴一次即可。</div></div>');
-  h.push('<div class="row mt12"><button class="btn primary" id="save-cookie-btn" data-action="save-cookie">' + icon('key') + '保存并验证</button></div>');
-  h.push('<details class="help mt16"><summary>怎么获取 Cookie？（电脑浏览器，1 分钟）</summary><ol>' +
+    '</div><div class="row"><button class="btn ghost sm" data-action="check-account">' + icon('refresh') + '检查账号</button><button class="btn ghost sm" data-action="qr-open">' + icon('shield') + '扫码登录（实验性）</button></div></div>');
+  h.push('<div class="field"><label>夸克 Cookie</label><textarea class="textarea" id="cookie-input" placeholder="粘贴以 __pus= 开头的完整 Cookie，例如：__pus=xxx; __puus=xxx; __kps=xxx; __uid=xxx; ...">' + esc(s.cookieDraft || '') + '</textarea>' +
+    '<div class="hint">保存前会先向夸克验证，有效后加密保存在本机数据目录；程序会自动保存轮换后的登录凭据（__puus）并定时保活，改过夸克密码或退出登录导致失效时重新粘贴一次即可。</div></div>');
+  h.push('<div class="set-foot"><details class="help set-help"><summary>怎么获取 Cookie？（电脑浏览器，1 分钟）</summary><ol>' +
     '<li>用 Chrome / Edge 打开 <code>https://pan.quark.cn</code> 并登录（建议扫码登录网页版）</li>' +
     '<li>按 <code>F12</code> 打开开发者工具，切到 <code>Network（网络）</code> 面板</li>' +
     '<li>刷新页面，在请求列表里点任意一个发往 <code>quark.cn</code> 的请求</li>' +
     '<li>在右侧 <code>Request Headers（请求标头）</code> 找到 <code>cookie:</code>，复制整行的值（不含 “cookie:” 本身）</li>' +
     '<li>粘贴到上面的输入框，点「保存并验证」</li>' +
-    '</ol></details>');
-  h.push('</div>');
+    '</ol></details><button class="btn primary" id="save-cookie-btn" data-action="save-cookie">' + icon('key') + '保存并验证</button></div>');
+  h.push('</section>');
 
   // 播放设置
-  h.push('<div class="card mt16"><div class="card-title"><h2>播放与同步</h2><span class="hint">写入 .strm 的规则</span></div>');
-  h.push('<div class="field"><label>基础地址（写入 .strm 的访问地址）</label><input class="input" id="set-base" value="' + esc(s.base) + '" placeholder="http://192.168.1.10:28090"><div class="hint">必须是 Jellyfin 服务器能访问到的 QuarkStrm 地址（本机 NAS 的局域网 IP + 端口）。留空时会在首次生成时按你当前访问的地址自动填写。</div></div>');
-  h.push('<div class="field mt16"><label>STRM 输出目录</label><input class="input" id="set-strm" value="' + esc(s.strmDir) + '" placeholder="/vol1/1000/media/strm"><div class="hint">生成 .strm 文件的目录，需填写 QuarkStrm 进程（或容器）内可写的<b>绝对路径</b>。直接在 NAS 上运行二进制时填 NAS 路径即可；Docker 部署时，先在 compose 里把 NAS 目录挂载进容器（如 <code>/vol1/1000/media/strm:/media/strm</code>），这里填容器内路径（如 <code>/media/strm</code>），并让 Jellyfin 指向 NAS 上同一个目录。修改后请到「媒体库」重新生成（旧目录里已生成的文件需手动清理）。</div></div>');
-  h.push('<div class="field mt16"><label>播放方式</label><div class="radio-cards">' +
-    '<label class="radio-card ' + (s.play_mode === 'proxy' ? 'on' : '') + '"><input type="radio" name="play_mode" value="proxy"' + (s.play_mode === 'proxy' ? ' checked' : '') + '><div><div class="t">服务端代理（推荐）</div><div class="d">QuarkStrm 从夸克取流再转发给 Jellyfin。不需要 VIP，兼容性最好；流量经过本机上下行；已内置分块新连接加速，无 VIP 实测可达 10MB/s 以上。</div></div></label>' +
-    '<label class="radio-card ' + (s.play_mode === 'redirect' ? 'on' : '') + '"><input type="radio" name="play_mode" value="redirect"' + (s.play_mode === 'redirect' ? ' checked' : '') + '><div><div class="t">302 直连</div><div class="d">服务端 302 重定向到夸克 CDN，由播放器直接取流，不占本机带宽。适合有夸克 SVIP、且播放器能跟随直链的客户端；若夸克 CDN 校验 Cookie/UA，可能 403，此时请用代理模式。</div></div></label>' +
+  h.push('<section class="card set-card"><div class="card-title"><div class="set-title"><h2>播放与同步</h2><span class="hint">写入 .strm 的规则</span></div></div>');
+  h.push('<div class="set-grid">');
+  h.push('<div class="field"><label>基础地址（写入 .strm 的访问地址）</label><input class="input" id="set-base" value="' + esc(s.base) + '" placeholder="http://192.168.1.10:28090"><div class="hint">必须是 Jellyfin 服务器能访问到的 QuarkStrm 地址（局域网 IP + 端口）；留空时首次生成按当前访问地址自动填写。</div></div>');
+  h.push('<div class="field"><label>STRM 输出目录</label><input class="input" id="set-strm" value="' + esc(s.strmDir) + '" placeholder="/vol1/1000/media/strm"><div class="hint">QuarkStrm 进程（或容器）内可写的<b>绝对路径</b>。Docker 部署先在 compose 把 NAS 目录挂进容器（如 <code>/vol1/1000/media/strm:/media/strm</code>），这里填容器内路径（如 <code>/media/strm</code>），并让 Jellyfin 指向同一目录；修改后需重新生成。</div></div>');
+  h.push('<div class="field span-2"><label>播放方式</label><div class="radio-cards">' +
+    '<label class="radio-card ' + (s.play_mode === 'proxy' ? 'on' : '') + '"><input type="radio" name="play_mode" value="proxy"' + (s.play_mode === 'proxy' ? ' checked' : '') + '><div><div class="t">服务端代理（推荐）</div><div class="d">QuarkStrm 从夸克取流再转发给 Jellyfin，不需要 VIP、兼容性最好；流量经过本机上下行，内置分块新连接加速。</div></div></label>' +
+    '<label class="radio-card ' + (s.play_mode === 'redirect' ? 'on' : '') + '"><input type="radio" name="play_mode" value="redirect"' + (s.play_mode === 'redirect' ? ' checked' : '') + '><div><div class="t">302 直连</div><div class="d">服务端 302 重定向到夸克 CDN，由播放器直接取流，不占本机带宽；适合有夸克 SVIP 且播放器能跟随直链的客户端，CDN 校验 Cookie/UA 可能 403。</div></div></label>' +
     '</div></div>');
-  h.push('<div class="grid-2 mt16" style="align-items:start">');
-  h.push('<div class="field"><label>自动生成间隔（分钟，0 为关闭）</label><input class="input" id="set-interval" type="number" min="0" max="1440" value="' + esc(s.interval) + '"><div class="hint">后台每隔这么久自动重新生成已启用的媒体库：发现夸克里新增/删除的视频并更新本地 .strm（只读取网盘目录，不会修改或删除夸克里的文件）。填 0 关闭自动生成，仍可随时手动点「生成STRM」。</div></div>');
-  h.push('<div class="field"><label>Jellyfin 地址</label><input class="input" id="set-jellyfin-url" value="' + esc(s.jellyfinUrl) + '" placeholder="http://192.168.6.4:18096"><div class="hint">Jellyfin 服务端地址，需能从 QuarkStrm（或容器）访问。</div>' +
-    '<div class="field mt12"><label>Jellyfin API Key</label><input class="input" id="set-jellyfin-key" type="password" autocomplete="off" value="' + esc(s.jellyfinKeyDraft || '') + '" placeholder="' + (c.jellyfin_key_set ? '已保存（留空保持不变）' : 'Jellyfin 后台 → 控制台 → API 密钥 → 新建') + '">' +
-    (c.jellyfin_key_set ? '<div class="row"><span class="hint">已保存 Key</span><button class="btn ghost sm" data-action="jellyfin-clear-key">' + icon('trash') + '清除已保存的 Key</button></div>' : '') + '</div>' +
-    '<label class="row mt12" style="cursor:pointer"><input type="checkbox" id="set-jellyfin-notify"' + (s.jellyfinNotify ? ' checked' : '') + '><span>刮削任务完成后通知 Jellyfin 自动扫盘</span></label>' +
-    '<div class="hint">开启后，每次刮削任务全部结束会调用 Jellyfin「刷新媒体库」；批量刮削会在所有勾选目录都完成后只通知一次。需先填写 Jellyfin 地址与 API Key。Key 只保存在本机 data/config.json。</div></div>');
+  h.push('<div class="field"><label>自动生成间隔（分钟，0 为关闭）</label><input class="input" id="set-interval" type="number" min="0" max="1440" value="' + esc(s.interval) + '"><div class="hint">后台定时重新生成已启用的媒体库，同步夸克里的新增/删除视频（只读网盘，不会改动夸克文件）；填 0 关闭，仍可随时手动点「生成STRM」。</div></div>');
+  h.push('<div class="field"><label>Jellyfin 地址</label><input class="input" id="set-jellyfin-url" value="' + esc(s.jellyfinUrl) + '" placeholder="http://192.168.6.4:18096"><div class="hint">Jellyfin 服务端地址，需能从 QuarkStrm（或容器）访问。</div></div>');
+  h.push('<div class="field"><label>Jellyfin API Key</label><div class="input-row"><input class="input" id="set-jellyfin-key" type="password" autocomplete="off" value="' + esc(s.jellyfinKeyDraft || '') + '" placeholder="' + (c.jellyfin_key_set ? '已保存（留空保持不变）' : 'Jellyfin 后台 → 控制台 → API 密钥 → 新建') + '">' +
+    (c.jellyfin_key_set ? '<button class="btn ghost sm" data-action="jellyfin-clear-key">' + icon('trash') + '清除</button>' : '') + '</div><div class="hint">用于调用 Jellyfin 刷新媒体库接口；Key 只保存在本机 data/config.json。</div></div>');
+  h.push('<div class="field"><label>刮削后自动扫盘</label><label class="check-tile"><input type="checkbox" id="set-jellyfin-notify"' + (s.jellyfinNotify ? ' checked' : '') + '><div><div class="t">刮削任务完成后通知 Jellyfin 自动扫盘</div><div class="d">全部任务结束后调用一次 Jellyfin「刷新媒体库」；批量刮削等所有勾选目录都完成后只通知一次。需先填写地址与 API Key。</div></div></label></div>');
   h.push('</div>');
-  h.push('<div class="row mt16"><button class="btn primary" id="save-settings-btn" data-action="save-settings">保存设置</button></div>');
-  h.push('</div>');
+  h.push('<div class="set-foot end"><span class="hint">本卡片单独保存，不影响自动刮削设置。</span><button class="btn primary" id="save-settings-btn" data-action="save-settings">保存设置</button></div>');
+  h.push('</section>');
 
   // 自动刮削
-  h.push('<div class="card mt16"><div class="card-title"><h2>自动刮削</h2>' +
+  h.push('<section class="card set-card"><div class="card-title"><div class="set-title"><h2>自动刮削</h2>' +
     (c.scrape_enabled ? '<span class="badge ok">已开启</span>' : '<span class="badge muted">已关闭</span>') +
-    '</div>');
-  h.push('<label class="row" style="cursor:pointer"><input type="checkbox" id="set-scrape-enabled"' + (s.scrapeEnabled ? ' checked' : '') + '><span>生成 STRM 后自动刮削缺失的元数据（只补缺，不覆盖已有文件）</span></label>');
-  h.push('<p class="hint mt8">这里只控制「自动刮削」是否开启；刮削功能本身始终可用，关闭时仍可在「刮削」页点「开始刮削」，或在网盘目录行点「刮削」手动执行。</p>');
-  h.push('<div class="field mt16"><label>TMDB API Key（v3 auth）</label><input class="input" id="set-scrape-key" type="password" autocomplete="off" value="' + esc(s.scrapeKeyDraft || '') + '" placeholder="' + (c.scrape_key_set ? '已保存（留空保持不变）' : '粘贴免费申请的 TMDB API Key') + '"><div class="hint">到 themoviedb.org 免费注册 → 账号设置 → API → 复制 <b>API Key (v3 auth)</b>。Key 只保存在本机 data/config.json，不会上传到别处。' + (c.scrape_key_set ? ' 已保存 Key。' : '') + '</div></div>');
-  if (c.scrape_key_set) h.push('<div class="row mt8"><button class="btn ghost sm" data-action="scrape-clear-key">' + icon('trash') + '清除已保存的 Key</button></div>');
-  h.push('<div class="field mt16"><label>刮削代理（可留空）</label><input class="input" id="set-scrape-proxy" value="' + esc(s.scrapeProxy) + '" placeholder="http://192.168.6.4:7890"><div class="hint">国内网络直连 api.themoviedb.org 通常超时，请填写可访问 TMDB 的 HTTP / SOCKS5 代理；留空则使用进程环境变量 HTTPS_PROXY。刮削与播放无关，代理不通不影响 STRM 生成与播放。</div></div>');
-  h.push('<div class="row mt16"><button class="btn primary" id="save-scrape-btn" data-action="save-scrape">' + icon('key') + '保存自动刮削设置</button></div>');
-  h.push('<div class="hint mt8">仅使用 TMDB 免费 API，写入 NFO 与海报/背景/clearlogo/剧集剧照；评分取 TMDB 评分，不含 IMDb 评分；已存在的 NFO 与图片一律不覆盖；同名多候选或匹配不准时，在「刮削」页指定 ID。</div>');
+    '</div></div>');
+  h.push('<label class="check-row"><input type="checkbox" id="set-scrape-enabled"' + (s.scrapeEnabled ? ' checked' : '') + '><div><div class="t">生成 STRM 后自动刮削缺失的元数据</div><div class="d">只补缺，不覆盖 TMM / 手工文件。这里只控制是否随生成自动执行；刮削功能始终可用，关闭时仍可在「刮削」页或网盘目录行手动刮削。</div></div></label>');
+  h.push('<div class="set-grid mt12">');
+  h.push('<div class="field"><label>TMDB API Key（v3 auth）</label><div class="input-row"><input class="input" id="set-scrape-key" type="password" autocomplete="off" value="' + esc(s.scrapeKeyDraft || '') + '" placeholder="' + (c.scrape_key_set ? '已保存（留空保持不变）' : '粘贴免费申请的 TMDB API Key') + '">' +
+    (c.scrape_key_set ? '<button class="btn ghost sm" data-action="scrape-clear-key">' + icon('trash') + '清除</button>' : '') + '</div><div class="hint">到 themoviedb.org 免费注册 → 账号设置 → API → 复制 <b>API Key (v3 auth)</b>；只保存在本机 data/config.json。</div></div>');
+  h.push('<div class="field"><label>刮削代理（可留空）</label><input class="input" id="set-scrape-proxy" value="' + esc(s.scrapeProxy) + '" placeholder="http://192.168.6.4:7890"><div class="hint">国内网络直连 api.themoviedb.org 通常超时，请填可访问 TMDB 的 HTTP / SOCKS5 代理；留空则用进程环境变量 HTTPS_PROXY。代理不通不影响 STRM 生成与播放。</div></div>');
   h.push('</div>');
+  h.push('<div class="set-foot end"><span class="hint">仅使用 TMDB 免费 API，评分取 TMDB；已有 NFO/图片不覆盖；同名多候选在「刮削」页指定 ID。</span><button class="btn primary" id="save-scrape-btn" data-action="save-scrape">' + icon('key') + '保存自动刮削设置</button></div>');
+  h.push('</section>');
 
   // 关于
-  h.push('<div class="card mt16"><div class="card-title"><h2>关于 QuarkStrm</h2><span class="badge info">v' + esc(c.version || '') + '</span></div>' +
-    '<div class="kv"><span class="k">数据目录</span><code class="grow">' + esc(c.data_dir || '') + '</code></div>' +
-    '<div class="kv"><span class="k">STRM 目录</span><code class="grow">' + esc(c.strm_dir || '') + '</code></div>' +
-    '<p class="hint mt12">夸克版 faststrm：夸克网盘 → STRM → Jellyfin，单二进制、零第三方依赖、小而美。播放与重命名依赖夸克网页端接口（非官方开放 API），可能随官方调整而变化；请遵守夸克服务条款，仅用于个人学习与自用。</p></div>');
+  h.push('<section class="card set-card set-about"><div class="card-title"><div class="set-title"><h2>关于 QuarkStrm</h2><span class="badge info">v' + esc(c.version || '') + '</span></div></div>' +
+    '<div class="set-grid"><div class="kv"><span class="k">数据目录</span><code class="grow">' + esc(c.data_dir || '') + '</code></div>' +
+    '<div class="kv"><span class="k">STRM 目录</span><code class="grow">' + esc(c.strm_dir || '') + '</code></div></div>' +
+    '<p class="hint mt8">夸克版 faststrm：夸克网盘 → STRM → Jellyfin，单二进制、零第三方依赖、小而美。播放与重命名依赖夸克网页端接口（非官方开放 API），可能随官方调整而变化；请遵守夸克服务条款，仅用于个人学习与自用。</p></section>');
+  h.push('</div>');
   return h.join('');
 }
 
