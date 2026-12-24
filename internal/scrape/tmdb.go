@@ -402,11 +402,9 @@ type EpisodeTranslation struct {
 	OverviewText string `json:"overview"`
 }
 
+// Title 只取 data.name（顶层 name 是语言显示名如「汉语」，绝不能当作分集标题）。
 func (tr EpisodeTranslation) Title() string {
-	if strings.TrimSpace(tr.Data.Name) != "" {
-		return tr.Data.Name
-	}
-	return tr.Name
+	return tr.Data.Name
 }
 
 func (tr EpisodeTranslation) Plot() string {

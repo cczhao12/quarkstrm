@@ -259,6 +259,8 @@ CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "-s -w" -o d
 
 ## 版本记录
 
+- **v0.1.30**：修复 translations 回退误把语言显示名（顶层 `name` 如「汉语」）当作分集标题的问题（只取 `data.name`）；精简内部诊断输出。
+
 - **v0.1.28**：占位标题回退候选补充单集详情接口自身的 `name`；`/api/scrape` 记录输出 `diag` 诊断字段。
 
 - **v0.1.27**：分集标题在季列表接口中为占位（空或「第 N 集」）时，自动调单集 `append_to_response=translations` 获取全部语言翻译，优先用中文（zh-CN 优先）非占位翻译回退标题并补空简介；诊断原始对比摘要随 `/api/scrape` 记录以 `diag` 字段返回（不在页面展示）。

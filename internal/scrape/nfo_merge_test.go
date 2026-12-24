@@ -198,7 +198,17 @@ func TestFillFromEpisodeTranslationsFallback(t *testing.T) {
 	if ep.Name != "三年之约，佶升复归" || ep.Overview != "台标简介" {
 		t.Fatalf("翻译回退未生效: ep=%+v\ninfo=%s", ep, info)
 	}
-	if !strings.Contains(info, "zh-TW") || !strings.Contains(info, "三年之约") {
+	if !strings.Contains(info, "三年之约") {
 		t.Errorf("诊断摘要未包含原始翻译值: %s", info)
+	}
+}
+
+func TestTranslationTitleNeverUsesLanguageLabel(t *testing.T) {
+	tr := EpisodeTranslation{ISO6391: "zh", ISO31661: "CN", Name: "汉语"}
+	if tr.Title() != "" {
+		t.Fatalf("Title 不得返回顶层语言名「汉语」，实际 %q", tr.Title())
+	}
+	if !isPlaceholderEpTitle(strings.TrimSpace(tr.Title())) {
+		t.Fatalf("空 Title 应视为占位从而不被选作回退标题")
 	}
 }
