@@ -86,7 +86,7 @@ type nfoTVShow struct {
 	OriginalTitle string           `xml:"originaltitle,omitempty"`
 	ShowTitle     string           `xml:"showtitle,omitempty"`
 	Year          string           `xml:"year,omitempty"`
-	Ratings       nfoRatings       `xml:"ratings"`
+	Ratings       *nfoRatings      `xml:"ratings,omitempty"`
 	UserRating    int              `xml:"userrating"`
 	Plot          string           `xml:"plot,omitempty"`
 	Tagline       string           `xml:"tagline,omitempty"`
@@ -126,7 +126,7 @@ type nfoEpisode struct {
 	Episode       int           `xml:"episode"`
 	ID            string        `xml:"id,omitempty"`
 	UniqueIDs     []nfoUniqueID `xml:"uniqueid"`
-	Ratings       nfoRatings    `xml:"ratings"`
+	Ratings       *nfoRatings   `xml:"ratings,omitempty"`
 	UserRating    int           `xml:"userrating"`
 	Plot          string        `xml:"plot,omitempty"`
 	Runtime       int           `xml:"runtime,omitempty"`
@@ -147,7 +147,7 @@ type nfoMovie struct {
 	Title         string        `xml:"title"`
 	OriginalTitle string        `xml:"originaltitle,omitempty"`
 	Year          string        `xml:"year,omitempty"`
-	Ratings       nfoRatings    `xml:"ratings"`
+	Ratings       *nfoRatings   `xml:"ratings,omitempty"`
 	UserRating    int           `xml:"userrating"`
 	Plot          string        `xml:"plot,omitempty"`
 	Outline       string        `xml:"outline,omitempty"`
@@ -205,11 +205,11 @@ func countryNamesOf(codes []string) []string {
 	return out
 }
 
-func ratingOf(voteAverage float64, voteCount int) nfoRatings {
+func ratingOf(voteAverage float64, voteCount int) *nfoRatings {
 	if voteCount <= 0 && voteAverage <= 0 {
-		return nfoRatings{}
+		return nil
 	}
-	return nfoRatings{Ratings: []nfoRating{{
+	return &nfoRatings{Ratings: []nfoRating{{
 		Default: "true",
 		Max:     "10",
 		Name:    "themoviedb",
@@ -551,24 +551,23 @@ func BuildTVShowNFO(d *TVDetails, now string) []byte {
 
 // BuildEpisodeNFO 生成单集 NFO。
 func BuildEpisodeNFO(d *TVDetails, season int, ep Episode, now string) []byte {
-	crew := episodeDirectorsCrewOf(ep, tvDirectorsCrewOf(d))
+	// 单集只写分集真实导演（无则不写），演员不再用剧集级主演冒充；tvshow.nfo 保留完整导演与演员。
+	crew := episodeDirectorsCrewOf(ep, nil)
 	nfo := nfoEpisode{
-		Title:         ep.Name,
-		OriginalTitle: ep.Name,
-		ShowTitle:     d.Name,
-		Season:        season,
-		Episode:       ep.EpisodeNumber,
-		Ratings:       ratingOf(ep.VoteAverage, ep.VoteCount),
-		Plot:          ep.Overview,
-		Runtime:       ep.Runtime,
-		Premiered:     ep.AirDate,
-		Aired:         ep.AirDate,
-		Studios:       tvStudiosOf(d),
-		Directors:     creditsOfCrew(crew),
-		Crew:          crew,
-		Actors:        tvActorsOf(d),
-		EnglishTitle:  ep.EnglishTitle,
-		DateAdded:     now,
+		Title:        ep.Name,
+		ShowTitle:    d.Name,
+		Season:       season,
+		Episode:      ep.EpisodeNumber,
+		Ratings:      ratingOf(ep.VoteAverage, ep.VoteCount),
+		Plot:         ep.Overview,
+		Runtime:      ep.Runtime,
+		Premiered:    ep.AirDate,
+		Aired:        ep.AirDate,
+		Studios:      tvStudiosOf(d),
+		Directors:    creditsOfCrew(crew),
+		Crew:         crew,
+		EnglishTitle: ep.EnglishTitle,
+		DateAdded:    now,
 	}
 	if ep.ID > 0 {
 		nfo.ID = strconv.Itoa(ep.ID)
@@ -579,7 +578,6 @@ func BuildEpisodeNFO(d *TVDetails, season int, ep Episode, now string) []byte {
 	}
 	if ep.Name == "" {
 		nfo.Title = fmt.Sprintf("第 %d 集", ep.EpisodeNumber)
-		nfo.OriginalTitle = nfo.Title
 	}
 	if nfo.EnglishTitle == nfo.Title {
 		nfo.EnglishTitle = ""

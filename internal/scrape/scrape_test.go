@@ -257,7 +257,7 @@ func TestScrapeTVOnlyFillMissing(t *testing.T) {
 	for _, want := range []string{
 		"<episodedetails>", "<title>第一集</title>", "<showtitle>疾风劲草</showtitle>",
 		"<season>1</season>", "<episode>1</episode>", "https://image.tmdb.org/t/p/original/e1.jpg",
-		`<uniqueid default="true" type="tmdb">6522796</uniqueid>`, "<id>6522796</id>", "<name>郭京飞</name>", "郑晓龙",
+		`<uniqueid default="true" type="tmdb">6522796</uniqueid>`, "<id>6522796</id>", "郑晓龙",
 		"<english_title>Episode 1</english_title>", `<role subrole="Director">DIRECTOR</role>`,
 		`<rating default="true" max="10" name="themoviedb">`, "<value>8.3</value>", "<votes>12</votes>",
 		"<plot>第一集简介</plot>",
@@ -266,12 +266,22 @@ func TestScrapeTVOnlyFillMissing(t *testing.T) {
 			t.Errorf("单集 NFO 缺少 %q\n%s", want, ep1)
 		}
 	}
+	// 单集演员/导演只来自分集自身数据：E1 有分集导演郑晓龙但不写剧集级主演郭京飞；E2 分集无导演则不写导演与演员
+	if strings.Contains(ep1, "<actor>") || strings.Contains(ep1, "<name>郭京飞</name>") {
+		t.Errorf("单集 NFO 不应写入剧集级泛化主演:\n%s", ep1)
+	}
+	if strings.Contains(ep1, "<originaltitle>") {
+		t.Errorf("单集 NFO 不应输出与 title 重复的 originaltitle:\n%s", ep1)
+	}
 	// zh-CN 分集标题/简介为空时用 en-US 回退
 	ep2 := readFile(t, filepath.Join(dir, "疾风劲草.S01E02.nfo"))
 	for _, want := range []string{"<title>Episode 2</title>", "<plot>English episode 2 overview</plot>"} {
 		if !strings.Contains(ep2, want) {
 			t.Errorf("zh-CN 为空时应用 en-US 回退，缺少 %q\n%s", want, ep2)
 		}
+	}
+	if strings.Contains(ep2, "<director") || strings.Contains(ep2, "<actor>") {
+		t.Errorf("分集无导演/演员数据时不应回退写剧集级人员:\n%s", ep2)
 	}
 	for _, f := range []string{"backdrop.jpg", "clearlogo.png", "season01-poster.jpg", "疾风劲草.S01E01.jpg", "疾风劲草.S01E02.jpg"} {
 		if _, err := os.Stat(filepath.Join(dir, f)); err != nil {

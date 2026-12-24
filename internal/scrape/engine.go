@@ -310,26 +310,45 @@ func (e *Engine) writeNewFile(abs, rel string, data []byte, rec *store.ScrapeRec
 		return false, errors.New("内容为空")
 	}
 	if b, err := os.ReadFile(abs); err == nil {
+		if bytes.Contains(data, []byte(nfoFormatMarker)) && isOwnGeneratedNFO(b) && bytes.Contains(b, []byte(nfoFormatMarker)) {
+			// 已是当前格式的 QS 自有 NFO：按字段补缺合并，不动用户已有的非占位内容
+			merged, changed, merr := mergeOwnNFO(b, data)
+			if merr != nil || !changed {
+				return false, nil // 解析异常保守跳过；无缺失则不重写（保留原时间戳与 dateadded）
+			}
+			if err := writeFileAtomic(abs, merged); err != nil {
+				return false, err
+			}
+			addRecFile(rec, rel)
+			return true, nil
+		}
 		if !isOlderOwnNFO(b, data) {
-			return false, nil
+			return false, nil // 非 QS 文件（TMM/手工）或普通图片已存在，保持不动
 		}
 	}
 	if err := os.MkdirAll(filepath.Dir(abs), 0o755); err != nil {
 		return false, err
 	}
+	if err := writeFileAtomic(abs, data); err != nil {
+		return false, err
+	}
+	addRecFile(rec, rel)
+	return true, nil
+}
+
+func writeFileAtomic(abs string, data []byte) error {
 	tmp := abs + ".qstrm-tmp"
 	if err := os.WriteFile(tmp, data, 0o644); err != nil {
-		return false, err
+		return err
 	}
 	if err := os.Rename(tmp, abs); err != nil {
 		_ = os.Remove(abs)
 		if err2 := os.Rename(tmp, abs); err2 != nil {
 			_ = os.Remove(tmp)
-			return false, err2
+			return err2
 		}
 	}
-	addRecFile(rec, rel)
-	return true, nil
+	return nil
 }
 
 // writeIfMissing 只在相对路径 rel（相对 STRM 根目录）不存在时写入。
@@ -714,10 +733,7 @@ func (e *Engine) applyTV(ctx context.Context, c candidate, d *TVDetails, rec *st
 	if en, err := e.TMDB.TVDetailsIn(ctx, d.ID, "en-US"); err == nil {
 		fillTVFromEnglish(d, en)
 	}
-	// 剧集级文件
-	if _, err := e.writeIfMissing(path.Join(c.DirRel, "tvshow.nfo"), BuildTVShowNFO(d, now), rec); err != nil {
-		*warns = append(*warns, "写入 tvshow.nfo 失败: "+err.Error())
-	}
+	// 剧集级文件（tvshow.nfo 在季数据读取后再写，以便 episode_run_time 为空时用单集时长回填）
 	e.downloadImageCtx(ctx, path.Join(c.DirRel, "poster.jpg"), d.PosterPath, rec, warns)
 	e.downloadImageCtx(ctx, path.Join(c.DirRel, "backdrop.jpg"), d.BackdropPath, rec, warns)
 	if logo := pickLogo(d.Images.Logos); logo != "" {
@@ -740,6 +756,7 @@ func (e *Engine) applyTV(ctx context.Context, c candidate, d *TVDetails, rec *st
 		seasonPoster[s.SeasonNumber] = s.PosterPath
 	}
 	hadWarnBefore := len(*warns)
+	firstRuntime := 0
 	for _, sn := range seasonOrder {
 		if ctx.Err() != nil {
 			*warns = append(*warns, "已取消")
@@ -771,6 +788,15 @@ func (e *Engine) applyTV(ctx context.Context, c candidate, d *TVDetails, rec *st
 				*warns = append(*warns, fmt.Sprintf("S%02dE%02d 在 TMDB 中没有对应集，已跳过", lf.Season, lf.Episode))
 				continue
 			}
+			if firstRuntime == 0 && ep.Runtime > 0 {
+				firstRuntime = ep.Runtime
+			}
+			// still_path 为空时回退查询单集剧照库（网页显示有图但主剧照字段常为空）；失败静默忽略不影响主流程
+			if ep.StillPath == "" {
+				if still, ok := e.fallbackEpisodeStill(ctx, d.ID, sn, lf.Episode); ok {
+					ep.StillPath = still
+				}
+			}
 			if enEp, ok := enByNum[lf.Episode]; ok {
 				fillEpisodeFromEnglish(&ep, enEp)
 			}
@@ -783,10 +809,34 @@ func (e *Engine) applyTV(ctx context.Context, c candidate, d *TVDetails, rec *st
 			}
 		}
 	}
+	if len(d.EpisodeRunTime) == 0 && firstRuntime > 0 {
+		d.EpisodeRunTime = []int{firstRuntime}
+	}
+	if _, err := e.writeIfMissing(path.Join(c.DirRel, "tvshow.nfo"), BuildTVShowNFO(d, now), rec); err != nil {
+		*warns = append(*warns, "写入 tvshow.nfo 失败: "+err.Error())
+	}
 	if len(*warns) > hadWarnBefore {
 		return StatusPartial
 	}
 	return StatusOK
+}
+
+func (e *Engine) fallbackEpisodeStill(ctx context.Context, tvID, season, episode int) (string, bool) {
+	res, err := e.TMDB.EpisodeImages(ctx, tvID, season, episode)
+	if err != nil || res == nil {
+		return "", false
+	}
+	for _, s := range res.Stills {
+		if s.FilePath != "" && s.ISO6391 == "" {
+			return s.FilePath, true
+		}
+	}
+	for _, s := range res.Stills {
+		if s.FilePath != "" {
+			return s.FilePath, true
+		}
+	}
+	return "", false
 }
 
 func (e *Engine) applyMovie(ctx context.Context, c candidate, d *MovieDetails, rec *store.ScrapeRecord, warns *[]string) string {

@@ -373,6 +373,21 @@ func (t *TMDB) SeasonDetailsIn(ctx context.Context, id, season int, lang string)
 	return &out, nil
 }
 
+// EpisodeImagesResult 是 /tv/{id}/season/{s}/episode/{e}/images 的最小响应。
+type EpisodeImagesResult struct {
+	Stills []imageInfo `json:"stills"`
+}
+
+// EpisodeImages 获取单集剧照列表（用于 still_path 为空时的回退）。
+func (t *TMDB) EpisodeImages(ctx context.Context, id, season, episode int) (*EpisodeImagesResult, error) {
+	var out EpisodeImagesResult
+	p := fmt.Sprintf("/tv/%d/season/%d/episode/%d/images", id, season, episode)
+	if err := t.getJSON(ctx, p, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 type releaseDateItem struct {
 	Certification string `json:"certification"`
 	Type          int    `json:"type"`
