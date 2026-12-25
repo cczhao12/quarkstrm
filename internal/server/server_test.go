@@ -1557,6 +1557,84 @@ func TestShouldLogChunk(t *testing.T) {
 	}
 }
 
+// TestParseRetryAfterAndDelay 验证 Retry-After 头解析（秒数 / HTTP 时间 / 非法 / 过期）
+// 与退避时长计算（有 Retry-After 优先采用并封顶，否则退回默认指数退避）。
+func TestParseRetryAfterAndDelay(t *testing.T) {
+	if d := parseRetryAfter("3"); d != 3*time.Second {
+		t.Fatalf("parseRetryAfter(3) = %v", d)
+	}
+	if d := parseRetryAfter(" 2 "); d != 2*time.Second {
+		t.Fatalf("parseRetryAfter( 2 ) = %v", d)
+	}
+	for _, bad := range []string{"", "0", "-5", "abc", "1.5", "Mon, 02 Jan 2006 15:04:05 GMT"} {
+		if d := parseRetryAfter(bad); d != 0 {
+			t.Fatalf("parseRetryAfter(%q) = %v, want 0", bad, d)
+		}
+	}
+	future := time.Now().Add(5 * time.Second).UTC().Format(http.TimeFormat)
+	if d := parseRetryAfter(future); d < 3*time.Second || d > 6*time.Second {
+		t.Fatalf("parseRetryAfter(future date) = %v", d)
+	}
+	oldMax := chunkRetryAfterMax
+	chunkRetryAfterMax = 30 * time.Second
+	defer func() { chunkRetryAfterMax = oldMax }()
+	if d := retryDelayFor(2, 0); d != 400*time.Millisecond {
+		t.Fatalf("default delay = %v, want 400ms", d)
+	}
+	if d := retryDelayFor(2, 5*time.Second); d != 5*time.Second {
+		t.Fatalf("hint delay = %v, want 5s", d)
+	}
+	if d := retryDelayFor(2, time.Hour); d != 30*time.Second {
+		t.Fatalf("capped delay = %v, want 30s", d)
+	}
+}
+
+// TestProxyHonorsRetryAfter 验证上游返回 429 + Retry-After: 1 时，代理会等待至少 1 秒再重试，
+// 最终仍交付完整内容。
+func TestProxyHonorsRetryAfter(t *testing.T) {
+	oldChunk := streamChunkSize
+	streamChunkSize = 6 // mock 文件 20 字节
+	defer func() { streamChunkSize = oldChunk }()
+	e := newTestEnv(t)
+	if code, _, _ := e.do("POST", "/api/account/cookie", map[string]any{"cookie": "__pus=good"}, nil); code != 200 {
+		t.Fatalf("save cookie failed: %d", code)
+	}
+	var mu sync.Mutex
+	calls := map[string]int{}
+	e.mock.mu.Lock()
+	e.mock.cdnHook = func(w http.ResponseWriter, r *http.Request, a, b int) bool {
+		key := itoa(a) + "-" + itoa(b)
+		mu.Lock()
+		calls[key]++
+		n := calls[key]
+		mu.Unlock()
+		if a == 6 && b == 11 && n == 1 {
+			w.Header().Set("Retry-After", "1")
+			w.WriteHeader(http.StatusTooManyRequests)
+			return true
+		}
+		return false
+	}
+	e.mock.mu.Unlock()
+
+	url := e.app.streamURL(e.baseURL, "f1", "限流重试.S01E01.mp4")
+	start := time.Now()
+	code, body := doPlayRequest(t, e, url, "okhttp/5.3.2", "bytes=0-")
+	elapsed := time.Since(start)
+	if code != http.StatusPartialContent || body != "0123456789abcdefghij" {
+		t.Fatalf("code=%d body=%q", code, body)
+	}
+	if elapsed < 900*time.Millisecond {
+		t.Fatalf("Retry-After: 1 未被遵守，耗时仅 %v", elapsed)
+	}
+	mu.Lock()
+	n := calls["6-11"]
+	mu.Unlock()
+	if n != 2 {
+		t.Fatalf("chunk 6-11 attempts = %d, want 2", n)
+	}
+}
+
 func waitFor(t *testing.T, d time.Duration, cond func() bool) {
 	t.Helper()
 	deadline := time.Now().Add(d)

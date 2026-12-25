@@ -36,6 +36,10 @@ var (
 	chunkWatchTick    time.Duration = 500 * time.Millisecond
 	chunkMaxSlowRuns  int           = 8 // 连续「慢块主动中断」上限：超过说明换连接也救不回来，不再折腾
 
+	// 上游返回 429/503 且带 Retry-After 时优先按它等待；实时播放不能无限等，封顶 30 秒，
+	// 超时后按此上限重试（客户端断开则 sleepCtx 会立刻返回）。
+	chunkRetryAfterMax time.Duration = 30 * time.Second
+
 	// 分块日志降噪：正常块不再逐块打印，只有「慢连接被主动中断」或「整块均速低于阈值」的块才输出，
 	// 避免高峰期每秒刷一行、把 docker 日志撑大。需要完整逐块日志排查时设 QSTRM_STREAM_LOG_ALL=1。
 	chunkSlowLogSpeed int64 = int64(envInt("QSTRM_STREAM_SLOW_LOG_KBPS", 800, 0, 102400)) << 10 // 整块均速低于此值才打印（KB/s，0=关闭速度判定）
@@ -351,6 +355,39 @@ func chunkRetryDelay(attempt int) time.Duration {
 	return d
 }
 
+// parseRetryAfter 解析上游 429/503 响应的 Retry-After 头（支持秒数与 HTTP 时间两种格式）。
+// 缺失、非法、非正数或已过期时返回 0，由调用方退回默认退避。
+func parseRetryAfter(h string) time.Duration {
+	h = strings.TrimSpace(h)
+	if h == "" {
+		return 0
+	}
+	if secs, err := strconv.Atoi(h); err == nil {
+		if secs <= 0 {
+			return 0
+		}
+		return time.Duration(secs) * time.Second
+	}
+	if t, err := http.ParseTime(h); err == nil {
+		if d := time.Until(t); d > 0 {
+			return d
+		}
+	}
+	return 0
+}
+
+// retryDelayFor 决定一次重试前的等待时长：上游给了 Retry-After 就按它（封顶 chunkRetryAfterMax），
+// 否则用默认的指数退避 chunkRetryDelay(attempt)。
+func retryDelayFor(attempt int, hint time.Duration) time.Duration {
+	if hint <= 0 {
+		return chunkRetryDelay(attempt)
+	}
+	if hint > chunkRetryAfterMax {
+		return chunkRetryAfterMax
+	}
+	return hint
+}
+
 func sleepCtx(ctx context.Context, d time.Duration) error {
 	t := time.NewTimer(d)
 	defer t.Stop()
@@ -377,15 +414,18 @@ func parseUnsatisfiedRangeTotal(cr string) (int64, bool) {
 
 // withLinkRetry 用当前直链执行最多 attempts 次 fn：fn 返回 retry=true 时丢弃缓存直链、
 // 换一条新直链并退避后重试；返回 retry=false 时立即结束（成功或无需重试的错误）。
-func (s *Server) withLinkRetry(ctx context.Context, fid string, link linkEntry, attempts int, fn func(link linkEntry) (retry bool, err error)) (linkEntry, error) {
+// fn 可同时返回上游给的 Retry-After 建议（0 表示无），下一次退避优先采用它。
+func (s *Server) withLinkRetry(ctx context.Context, fid string, link linkEntry, attempts int, fn func(link linkEntry) (retry bool, retryAfter time.Duration, err error)) (linkEntry, error) {
 	var lastErr error
+	var hint time.Duration
 	for attempt := 0; attempt < attempts; attempt++ {
 		if attempt > 0 {
-			if err := sleepCtx(ctx, chunkRetryDelay(attempt)); err != nil {
+			if err := sleepCtx(ctx, retryDelayFor(attempt, hint)); err != nil {
 				return link, err
 			}
+			hint = 0
 		}
-		retry, err := fn(link)
+		retry, ra, err := fn(link)
 		if !retry {
 			return link, err
 		}
@@ -393,6 +433,7 @@ func (s *Server) withLinkRetry(ctx context.Context, fid string, link linkEntry, 
 			return link, ctx.Err()
 		}
 		lastErr = err
+		hint = ra
 		if attempt == attempts-1 {
 			break
 		}
@@ -420,11 +461,11 @@ func (s *Server) withLinkRetry(ctx context.Context, fid string, link linkEntry, 
 // Content-Range 末尾带总大小。pos 越界时上游返回 416（Content-Range: bytes */total），同样能拿到总大小。
 func (s *Server) probeTotal(ctx context.Context, fid string, link linkEntry, pos int64) (int64, linkEntry, error) {
 	var total int64
-	link, err := s.withLinkRetry(ctx, fid, link, chunkOpenAttempts, func(l linkEntry) (bool, error) {
+	link, err := s.withLinkRetry(ctx, fid, link, chunkOpenAttempts, func(l linkEntry) (bool, time.Duration, error) {
 		hdr := http.Header{"Range": {fmt.Sprintf("bytes=%d-%d", pos, pos)}}
 		resp, err := s.Quark().DoCDNFresh(ctx, http.MethodGet, l.URL, hdr, l.Cookie)
 		if err != nil {
-			return true, err
+			return true, 0, err
 		}
 		defer resp.Body.Close()
 		const parseErr = "无法从夸克 CDN 响应解析文件总大小"
@@ -433,18 +474,18 @@ func (s *Server) probeTotal(ctx context.Context, fid string, link linkEntry, pos
 			if st, ok := parseContentRangeStart(resp.Header.Get("Content-Range")); ok && st == pos {
 				if t, ok := parseContentRangeTotal(resp.Header.Get("Content-Range")); ok && t > 0 {
 					total = t
-					return false, nil
+					return false, 0, nil
 				}
 			}
-			return true, errors.New(parseErr)
+			return true, 0, errors.New(parseErr)
 		case http.StatusRequestedRangeNotSatisfiable:
 			if t, ok := parseUnsatisfiedRangeTotal(resp.Header.Get("Content-Range")); ok && t > 0 {
 				total = t
-				return false, nil
+				return false, 0, nil
 			}
-			return true, errors.New(parseErr)
+			return true, 0, errors.New(parseErr)
 		default:
-			return true, fmt.Errorf("夸克 CDN 返回异常状态 %d", resp.StatusCode)
+			return true, parseRetryAfter(resp.Header.Get("Retry-After")), fmt.Errorf("夸克 CDN 返回异常状态 %d", resp.StatusCode)
 		}
 	})
 	if err != nil {
@@ -473,7 +514,7 @@ func (s *Server) openRangeChunkSized(ctx context.Context, fid string, link linkE
 		size = streamChunkSize
 	}
 	var out *http.Response
-	link, err := s.withLinkRetry(ctx, fid, link, chunkOpenAttempts, func(l linkEntry) (bool, error) {
+	link, err := s.withLinkRetry(ctx, fid, link, chunkOpenAttempts, func(l linkEntry) (bool, time.Duration, error) {
 		chunkEnd := pos + size - 1
 		if chunkEnd > end {
 			chunkEnd = end
@@ -481,23 +522,25 @@ func (s *Server) openRangeChunkSized(ctx context.Context, fid string, link linkE
 		hdr := http.Header{"Range": {fmt.Sprintf("bytes=%d-%d", pos, chunkEnd)}}
 		resp, err := s.Quark().DoCDNFresh(ctx, http.MethodGet, l.URL, hdr, l.Cookie)
 		if err != nil {
-			return true, err
+			return true, 0, err
 		}
 		switch resp.StatusCode {
 		case http.StatusPartialContent:
 			if st, ok := parseContentRangeStart(resp.Header.Get("Content-Range")); ok && st == pos {
 				out = resp
-				return false, nil
+				return false, 0, nil
 			}
 			resp.Body.Close()
-			return true, fmt.Errorf("夸克 CDN 返回的 Content-Range 与请求起点不符: %s", resp.Header.Get("Content-Range"))
+			return true, 0, fmt.Errorf("夸克 CDN 返回的 Content-Range 与请求起点不符: %s", resp.Header.Get("Content-Range"))
 		case http.StatusRequestedRangeNotSatisfiable:
 			out = resp
-			return false, nil
+			return false, 0, nil
 		default:
-			// 包括 200 整文件（块尾越过文件末尾时上游会忽略 Range）与其他异常状态，均重试
+			// 包括 200 整文件（块尾越过文件末尾时上游会忽略 Range）与其他异常状态，均重试；
+			// 429/503 等若带 Retry-After 则优先遵守它等待。
+			hint := parseRetryAfter(resp.Header.Get("Retry-After"))
 			resp.Body.Close()
-			return true, fmt.Errorf("夸克 CDN 返回异常状态 %d", resp.StatusCode)
+			return true, hint, fmt.Errorf("夸克 CDN 返回异常状态 %d", resp.StatusCode)
 		}
 	})
 	if err != nil {
