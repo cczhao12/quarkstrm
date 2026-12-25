@@ -17,10 +17,143 @@ import (
 
 const linkTTL = 2 * time.Minute
 
-// streamChunkSize 是服务端代理时向夸克 CDN 分块拉取的块大小（变量便于测试调小）。
+// streamChunkSize 是服务端代理时向夸克 CDN 分块拉取的块大小上限（变量便于测试调小）。
 // 夸克 CDN 对非会员的单条长连接会限速；每块用一条新连接、有界 Range 请求可以保持高速，
 // 再把各块无缝拼成同一个 HTTP 响应发给播放器。
+// 实际每块大小由 nextChunkSize 按上一块的实测吞吐自适应调整（见 proxyChunked）。
 var streamChunkSize int64 = 16 << 20
+
+// 分块自适应与慢连接检测参数（变量便于测试调整）。
+var (
+	chunkStartSize    int64         = 4 << 20          // 首块大小
+	chunkMinSize      int64         = 2 << 20          // 自适应下限：再小请求数会暴涨，容易撞限流
+	chunkTargetSecs   float64       = 3                // 目标单块传输时长（秒）
+	chunkMaxGrow      int64         = 4                // 单次最多放大到上一块的几倍，避免剧烈跳变
+	chunkIdleTimeout  time.Duration = 5 * time.Second  // 有数据之后多久没有任何数据视为假死
+	chunkFirstByte    time.Duration = 10 * time.Second // 一块开始后多久拿不到第一个字节就放弃
+	chunkSlowWindow   time.Duration = 3 * time.Second  // 测速滑动窗口
+	chunkSlowMinSpeed int64         = 300 << 10        // 窗口内平均速度低于此值视为被限速（正常约 10MB/s）
+	chunkWatchTick    time.Duration = 500 * time.Millisecond
+	chunkMaxSlowRuns  int           = 8 // 连续「慢块主动中断」上限：超过说明换连接也救不回来，不再折腾
+)
+
+// clampChunkSize 把块大小夹在 [下限, 上限] 内（下限不允许超过上限，测试把上限调得很小时仍然成立）。
+func clampChunkSize(size int64) int64 {
+	max := streamChunkSize
+	if max <= 0 {
+		max = 1
+	}
+	min := chunkMinSize
+	if min > max {
+		min = max
+	}
+	if size < min {
+		return min
+	}
+	if size > max {
+		return max
+	}
+	return size
+}
+
+// initialChunkSize 是首块大小：先用中等大小试出当前链路的真实速度，再自适应。
+func initialChunkSize() int64 { return clampChunkSize(chunkStartSize) }
+
+// nextChunkSize 按上一块的实测吞吐算下一块大小：目标是让单块传输耗时约 chunkTargetSecs 秒。
+// 被限速时块自动变小（更快换到新连接拿回高速），空闲时放大到上限（减少握手与请求数）。
+func nextChunkSize(prev, written int64, elapsed time.Duration) int64 {
+	if written <= 0 || elapsed <= 0 {
+		return clampChunkSize(chunkMinSize) // 上一块毫无进展：缩到最小，尽快换连接
+	}
+	speed := float64(written) / elapsed.Seconds()
+	size := int64(speed * chunkTargetSecs)
+	if prev > 0 && chunkMaxGrow > 0 && size > prev*chunkMaxGrow {
+		size = prev * chunkMaxGrow
+	}
+	return clampChunkSize(size)
+}
+
+// chunkWatch 监控单块传输：长时间没有数据（假死）、或滑动窗口内平均速度过低（被限速）时，
+// 取消这一块的 context，让阻塞中的 Read 立刻返回；随后 proxyChunked 从已发送位置换新连接续传，
+// 不等整块跑完——这是高峰期卡顿的主要修复点。
+type chunkWatch struct {
+	mu      sync.Mutex
+	started time.Time
+	last    time.Time
+	total   int64
+	stop    chan struct{}
+	once    sync.Once
+	fired   bool
+}
+
+func startChunkWatch(cancel context.CancelFunc) *chunkWatch {
+	cw := &chunkWatch{started: time.Now(), last: time.Now(), stop: make(chan struct{})}
+	go cw.run(cancel)
+	return cw
+}
+
+func (cw *chunkWatch) add(n int64) {
+	if n <= 0 {
+		return
+	}
+	cw.mu.Lock()
+	cw.total += n
+	cw.last = time.Now()
+	cw.mu.Unlock()
+}
+
+func (cw *chunkWatch) close() { cw.once.Do(func() { close(cw.stop) }) }
+
+func (cw *chunkWatch) aborted() bool {
+	cw.mu.Lock()
+	defer cw.mu.Unlock()
+	return cw.fired
+}
+
+func (cw *chunkWatch) fire(cancel context.CancelFunc) {
+	cw.mu.Lock()
+	if cw.fired {
+		cw.mu.Unlock()
+		return
+	}
+	cw.fired = true
+	cw.mu.Unlock()
+	cancel()
+}
+
+func (cw *chunkWatch) run(cancel context.CancelFunc) {
+	ticker := time.NewTicker(chunkWatchTick)
+	defer ticker.Stop()
+	winStart := time.Now()
+	var winBytes int64
+	for {
+		select {
+		case <-cw.stop:
+			return
+		case now := <-ticker.C:
+			cw.mu.Lock()
+			last, total := cw.last, cw.total
+			cw.mu.Unlock()
+			if total > 0 {
+				if now.Sub(last) > chunkIdleTimeout {
+					cw.fire(cancel)
+					return
+				}
+			} else if now.Sub(cw.started) > chunkFirstByte {
+				cw.fire(cancel)
+				return
+			}
+			if now.Sub(winStart) >= chunkSlowWindow {
+				speed := float64(total-winBytes) / now.Sub(winStart).Seconds()
+				winStart, winBytes = now, total
+				if total > 0 && speed < float64(chunkSlowMinSpeed) {
+					cw.fire(cancel)
+					return
+				}
+			}
+		}
+	}
+}
 
 type linkEntry struct {
 	URL     string
@@ -311,12 +444,20 @@ func (s *Server) probeTotal(ctx context.Context, fid string, link linkEntry, pos
 // 会刷新直链并退避重试，避免偶发一次上游抖动就把正在播放的流截断。
 // 成功时返回的 resp 一定是 206（起点与 pos 一致）；起点越界时原样返回 416 交给调用方处理。
 func (s *Server) openRangeChunk(ctx context.Context, fid string, link linkEntry, pos, end int64) (*http.Response, linkEntry, error) {
+	return s.openRangeChunkSized(ctx, fid, link, pos, end, streamChunkSize)
+}
+
+// openRangeChunkSized 与 openRangeChunk 相同，但由调用方指定本块大小（自适应分块用）。
+func (s *Server) openRangeChunkSized(ctx context.Context, fid string, link linkEntry, pos, end, size int64) (*http.Response, linkEntry, error) {
 	if end < 0 {
 		return nil, link, errors.New("openRangeChunk 需要已知的结束位置")
 	}
+	if size <= 0 {
+		size = streamChunkSize
+	}
 	var out *http.Response
 	link, err := s.withLinkRetry(ctx, fid, link, chunkOpenAttempts, func(l linkEntry) (bool, error) {
-		chunkEnd := pos + streamChunkSize - 1
+		chunkEnd := pos + size - 1
 		if chunkEnd > end {
 			chunkEnd = end
 		}
@@ -348,9 +489,22 @@ func (s *Server) openRangeChunk(ctx context.Context, fid string, link linkEntry,
 	return out, link, nil
 }
 
+// openChunkCancelable 用独立的可取消 context 打开一块（慢连接检测要能只掐掉这一块，
+// 不影响整个响应）；调用方负责在用完后调用返回的 cancel。
+func (s *Server) openChunkCancelable(ctx context.Context, fid string, link linkEntry, pos, end, size int64) (*http.Response, linkEntry, context.CancelFunc, error) {
+	cctx, cancel := context.WithCancel(ctx)
+	resp, l, err := s.openRangeChunkSized(cctx, fid, link, pos, end, size)
+	return resp, l, cancel, err
+}
+
 // copyToClient 把上游 body 的 need 字节转发给客户端，并区分是客户端断开还是上游中断。
 // 返回 (已写入字节数, 客户端是否已断开, 上游/写入错误)。
 func copyToClient(w http.ResponseWriter, body io.Reader, need int64) (int64, bool, error) {
+	return copyToClientWatch(w, body, need, nil)
+}
+
+// copyToClientWatch 与 copyToClient 相同，但每成功写入一段就回调 onProgress（用于慢连接检测）。
+func copyToClientWatch(w http.ResponseWriter, body io.Reader, need int64, onProgress func(int64)) (int64, bool, error) {
 	buf := make([]byte, 64*1024)
 	var written int64
 	for written < need {
@@ -363,6 +517,9 @@ func copyToClient(w http.ResponseWriter, body io.Reader, need int64) (int64, boo
 		if nr > 0 {
 			nw, werr := w.Write(buf[:nr])
 			written += int64(nw)
+			if onProgress != nil {
+				onProgress(int64(nw))
+			}
 			if werr != nil {
 				return written, true, werr
 			}
@@ -502,8 +659,11 @@ func (s *Server) proxyHead(w http.ResponseWriter, r *http.Request, fid, name str
 	w.WriteHeader(http.StatusOK)
 }
 
-// proxyChunked 是分块代理：按 16MB 一块、每块用一条新连接顺序拉取，边收边发给播放器。
+// proxyChunked 是分块代理：每块用一条新连接顺序拉取，边收边发给播放器。
+// 块大小自适应（首块 4MB，按上一块实测吞吐在 2MB–16MB 间调整，目标单块约 3 秒）；
 // 块与块之间不并发预取（夸克按账号/IP 限总带宽，预取会与当前块抢带宽）。
+// 每块都带慢连接检测：长时间无数据或滑动窗口内速度过低时主动中断该连接，
+// 从已发送位置换新连接续传（不丢数据），避免一条被限速/假死的连接把播放拖死。
 // 对外仍然是一个标准的 200/206 响应（带完整 Content-Length / Content-Range），
 // 播放器拖动进度条时直接发起新的 Range 请求即可。
 func (s *Server) proxyChunked(w http.ResponseWriter, r *http.Request, fid, name string, link linkEntry, rg rangeSpec) {
@@ -531,8 +691,11 @@ func (s *Server) proxyChunked(w http.ResponseWriter, r *http.Request, fid, name 
 	if rg.hasRange && rg.end >= 0 && rg.end < end {
 		end = rg.end
 	}
-	cur, link, err := s.openRangeChunk(ctx, fid, link, start, end)
+	// 首块用独立的可取消 context：慢连接检测要能只掐掉这一块，不影响整个响应。
+	size := initialChunkSize()
+	cur, link, chunkCancel, err := s.openChunkCancelable(ctx, fid, link, start, end, size)
 	if err != nil {
+		chunkCancel()
 		log.Printf("代理拉流失败 fid=%s start=%d: %v", fid, start, err)
 		code, msg := quarkErr(err)
 		http.Error(w, msg, code)
@@ -541,6 +704,7 @@ func (s *Server) proxyChunked(w http.ResponseWriter, r *http.Request, fid, name 
 	if cur.StatusCode != http.StatusPartialContent {
 		st := cur.StatusCode
 		cur.Body.Close()
+		chunkCancel()
 		log.Printf("代理拉流失败 fid=%s start=%d: 夸克 CDN 返回异常状态 %d", fid, start, st)
 		if st == http.StatusRequestedRangeNotSatisfiable {
 			w.Header().Set("Content-Range", fmt.Sprintf("bytes */%d", total))
@@ -575,20 +739,47 @@ func (s *Server) proxyChunked(w http.ResponseWriter, r *http.Request, fid, name 
 
 	pos := start
 	stalls := 0
+	slowRuns := 0
 	const maxStalls = 6 // 连续无进展的重试上限（有进展就清零）
 	for pos <= end {
 		need := end - pos + 1
-		if need > streamChunkSize {
-			need = streamChunkSize
+		if need > size {
+			need = size
 		}
 		// 顺序发送当前块；下一块等当前块发完再拉取（每块仍用新连接）。
 		// 不做并发预取：夸克对非会员会按账号/IP 限制总带宽，预取会和当前块抢带宽，
 		// 反而把正在播放的这一块拖慢一半。
-		written, clientGone, cerr := copyToClient(w, cur.Body, need)
+		// 慢连接检测：连续多次换连接都救不回速度时不再折腾，避免把 CDN 请求打爆。
+		var watch *chunkWatch
+		var onProgress func(int64)
+		if slowRuns < chunkMaxSlowRuns {
+			watch = startChunkWatch(chunkCancel)
+			onProgress = watch.add
+		}
+		t0 := time.Now()
+		written, clientGone, cerr := copyToClientWatch(w, cur.Body, need, onProgress)
+		elapsed := time.Since(t0)
+		aborted := false
+		if watch != nil {
+			aborted = watch.aborted()
+			watch.close()
+		}
+		cur.Body.Close()
+		chunkCancel()
 		if written > 0 {
 			s.playProgress(sess, pos, written)
 		}
-		cur.Body.Close()
+		speed := float64(0)
+		if elapsed > 0 {
+			speed = float64(written) / elapsed.Seconds() / (1 << 20)
+		}
+		log.Printf("分块代理 fid=%s pos=%d 本块=%d 用时=%s 速度=%.2fMB/s 计划块=%d 慢连接中断=%v",
+			fid, pos, written, elapsed.Round(time.Millisecond), speed, need, aborted)
+		if aborted {
+			slowRuns++
+		} else if written > 0 && speed >= float64(chunkSlowMinSpeed)/(1<<20) {
+			slowRuns = 0
+		}
 		pos += written
 		if pos > end {
 			return
@@ -608,9 +799,13 @@ func (s *Server) proxyChunked(w http.ResponseWriter, r *http.Request, fid, name 
 				return
 			}
 		}
-		// 上游提前断流或本块读取失败：从已发送到的 pos 继续重新拉取（openRangeChunk 内会重试并刷新直链）
-		cur, link, err = s.openRangeChunk(ctx, fid, link, pos, end)
+		// 按本块实测吞吐决定下一块大小（被限速时变小，空闲时变大）
+		size = nextChunkSize(size, written, elapsed)
+		// 上游提前断流、慢连接被主动中断或本块读取失败：从已发送到的 pos 继续重新拉取
+		// （openRangeChunk 内会重试并刷新直链）
+		cur, link, chunkCancel, err = s.openChunkCancelable(ctx, fid, link, pos, end, size)
 		if err != nil {
+			chunkCancel()
 			if ctx.Err() == nil {
 				log.Printf("代理拉流中断 fid=%s 已发送 %d/%d 字节: %v", fid, pos-start, end-start+1, err)
 			}
@@ -618,6 +813,7 @@ func (s *Server) proxyChunked(w http.ResponseWriter, r *http.Request, fid, name 
 		}
 		if cur.StatusCode != http.StatusPartialContent {
 			cur.Body.Close()
+			chunkCancel()
 			if ctx.Err() == nil {
 				log.Printf("代理拉流中断 fid=%s 已发送 %d/%d 字节: 夸克 CDN 返回异常状态 %d", fid, pos-start, end-start+1, cur.StatusCode)
 			}
