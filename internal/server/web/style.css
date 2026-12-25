@@ -73,6 +73,7 @@ svg{flex-shrink:0}
 .acct-dot.bad{background:var(--danger);box-shadow:0 0 0 3px var(--danger-soft)}
 .acct-name{font-weight:600;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .acct-sub{font-size:11.5px;color:var(--muted);margin-top:-3px}
+.side-ver{font-size:11px;color:var(--muted);padding:0 6px 2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .main{flex:1;min-width:0;padding:30px 38px 60px}
 .main-inner{max-width:1080px;margin:0 auto}
 .page-head{display:flex;align-items:flex-end;justify-content:space-between;gap:16px;margin-bottom:22px;flex-wrap:wrap}
@@ -98,7 +99,7 @@ svg{flex-shrink:0}
   .grid-4{grid-template-columns:repeat(2,minmax(0,1fr))}
   .grid-2{grid-template-columns:1fr}
   .sidebar{width:76px;padding:18px 10px}
-  .brand-text,.nav a span,.acct-text{display:none}
+  .brand-text,.nav a span,.acct-text,.side-ver{display:none}
   .brand{justify-content:center;padding:0 0 16px}
   .nav a{justify-content:center;padding:11px}
   .main{padding:22px 18px 50px}

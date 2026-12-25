@@ -379,14 +379,16 @@ func (s *Server) handleScrapeFolder(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"started": true, "key": key})
 }
 
-// POST /api/scrape/folders  {items: [{library_id, sub_name?}]}
+// POST /api/scrape/folders  {items: [{library_id, sub_name?}], force?: bool}
 // 批量刮削网盘二级目录勾选的多个文件夹：校验通过后在同一个后台任务里按顺序逐个刮削。
+// force=true 表示「批量重新刮削」：全量覆盖式重刮（等同 /api/scrape/refresh，先删本程序写过的文件再重写）。
 func (s *Server) handleScrapeFolders(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Items []struct {
 			LibraryID string `json:"library_id"`
 			SubName   string `json:"sub_name"`
 		} `json:"items"`
+		Force bool `json:"force"`
 	}
 	if err := readJSON(r, &in); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
@@ -427,11 +429,15 @@ func (s *Server) handleScrapeFolders(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusBadRequest, "「"+label+"」还没有生成 STRM，请先点「生成STRM」")
 			return
 		}
+		reason := "批量刮削"
+		if in.Force {
+			reason = "批量重新刮削"
+		}
 		jobs = append(jobs, scrapeJob{
 			libs:    []store.Library{*lib},
 			onlyKey: key,
-			force:   false,
-			reason:  "批量刮削",
+			force:   in.Force,
+			reason:  reason,
 		})
 	}
 	if len(jobs) == 0 {

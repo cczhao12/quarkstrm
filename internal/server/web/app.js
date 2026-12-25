@@ -271,6 +271,7 @@ function renderApp() {
       }).join('') + '</nav>' +
       '<div class="side-foot">' +
         '<div class="acct"><span class="acct-dot ' + dotCls + '"></span><div class="acct-text grow"><div class="acct-name">' + esc(nick) + '</div><div class="acct-sub">' + sub + '</div></div></div>' +
+        '<div class="side-ver" title="程序版本">版本 v' + esc(c.version || '—') + '</div>' +
       '</div>' +
     '</aside><main class="main"><div class="main-inner">' + viewHtml() + '</div></main></div>';
 }
@@ -743,7 +744,8 @@ function scrapeForFolder(fid, name, btn) {
   });
 }
 // batchScrapeSelected 批量刮削勾选的文件夹（仅二级目录页面可用）：一次提交，后台按顺序逐个刮削。
-function batchScrapeSelected() {
+// force=true 时为「批量重新刮削」：全量覆盖式重刮（等同刮削页的「重新刮削」，先删本程序写过的文件再重抓）。
+function batchScrapeSelected(force) {
   var f = state.files;
   if (!f.level2 || f.batchBusy) return;
   var items = Object.keys(f.selected || {}).map(function (k) { return f.selected[k]; }).filter(function (x) { return x.dir; });
@@ -763,12 +765,13 @@ function batchScrapeSelected() {
     }
   });
   if (missing) { toast('「' + missing + '」尚未生成 STRM，请先点「批量生成STRM」', 'warn'); return; }
-  f.batchBusy = 'scrape';
+  var busyKey = force ? 'rescrape' : 'scrape';
+  f.batchBusy = busyKey;
   renderApp();
-  api('POST', '/api/scrape/folders', { items: reqItems }).then(function (res) {
+  api('POST', '/api/scrape/folders', { items: reqItems, force: !!force }).then(function (res) {
     f.batchBusy = '';
     state.scrape.loaded = false;
-    toast('已开始批量刮削 ' + (res.count || reqItems.length) + ' 个目录，完成后可在「刮削」页查看', 'ok');
+    toast('已开始' + (force ? '批量重新刮削（覆盖式）' : '批量刮削') + ' ' + (res.count || reqItems.length) + ' 个目录，完成后可在「刮削」页查看', 'ok');
     renderApp();
   }).catch(function (err) {
     f.batchBusy = '';
@@ -799,7 +802,8 @@ function pageFiles() {
   }).join('') + '</div><div class="row">' +
     (!renameOpen && hasDirectVideo ? '<button class="btn primary sm" data-action="rename-open">' + icon('wand') + '智能重命名</button>' : '') +
     (!renameOpen && selCount ? '<span class="hint">已选 ' + selCount + ' 项</span>' +
-      (level2 ? '<button class="btn primary sm" data-action="files-scrape-selected"' + (f.batchBusy ? ' disabled' : '') + '>' + (f.batchBusy === 'scrape' ? '<span class="spin"></span>提交中…' : icon('scrape') + '批量刮削（' + selDirCount + '）') + '</button>' +
+      (level2 ? '<button class="btn primary sm" data-action="files-rescrape-selected"' + (f.batchBusy ? ' disabled' : '') + ' title="全量覆盖式重新刮削（等同刮削页的「重新刮削」）：先删除本程序写过的 NFO/图片再重新抓取">' + (f.batchBusy === 'rescrape' ? '<span class="spin"></span>提交中…' : icon('refresh') + '批量重新刮削（' + selDirCount + '）') + '</button>' +
+        '<button class="btn primary sm" data-action="files-scrape-selected"' + (f.batchBusy ? ' disabled' : '') + '>' + (f.batchBusy === 'scrape' ? '<span class="spin"></span>提交中…' : icon('scrape') + '批量刮削（' + selDirCount + '）') + '</button>' +
         '<button class="btn primary sm" data-action="files-gen-selected"' + (f.batchBusy ? ' disabled' : '') + '>' + (f.batchBusy === 'gen' ? '<span class="spin"></span>生成中 ' + Math.min((f.batchDone || 0) + 1, f.batchTotal || 1) + '/' + (f.batchTotal || 1) + '…' : icon('refresh') + '批量生成STRM（' + selDirCount + '）') + '</button>' : '') +
       '<button class="btn danger sm" data-action="files-delete-selected"' + (f.batchBusy ? ' disabled' : '') + '>' + icon('trash') + '删除所选（' + selCount + '）</button>' : '') +
     '</div></div>');
@@ -1924,7 +1928,10 @@ function handleAction(a, id, el, ev) {
       scrapeForFolder(el.getAttribute('data-fid'), el.getAttribute('data-name'), el);
       break;
     case 'files-scrape-selected':
-      batchScrapeSelected();
+      batchScrapeSelected(false);
+      break;
+    case 'files-rescrape-selected':
+      batchScrapeSelected(true);
       break;
     case 'files-refresh':
       loadFiles(state.files.stack[state.files.stack.length - 1].fid);
