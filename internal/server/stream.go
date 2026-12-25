@@ -35,7 +35,24 @@ var (
 	chunkSlowMinSpeed int64         = 300 << 10        // 窗口内平均速度低于此值视为被限速（正常约 10MB/s）
 	chunkWatchTick    time.Duration = 500 * time.Millisecond
 	chunkMaxSlowRuns  int           = 8 // 连续「慢块主动中断」上限：超过说明换连接也救不回来，不再折腾
+
+	// 分块日志降噪：正常块不再逐块打印，只有「慢连接被主动中断」或「整块均速低于阈值」的块才输出，
+	// 避免高峰期每秒刷一行、把 docker 日志撑大。需要完整逐块日志排查时设 QSTRM_STREAM_LOG_ALL=1。
+	chunkSlowLogSpeed int64 = int64(envInt("QSTRM_STREAM_SLOW_LOG_KBPS", 800, 0, 102400)) << 10 // 整块均速低于此值才打印（KB/s，0=关闭速度判定）
+	chunkLogAll       bool  = envInt("QSTRM_STREAM_LOG_ALL", 0, 0, 1) == 1                      // 1=恢复每块都打印
 )
+
+// shouldLogChunk 决定这一块要不要写日志：慢连接被主动中断、整块毫无进展、或整块平均速度低于
+// chunkSlowLogSpeed 时才打印；其余正常块静默（QSTRM_STREAM_LOG_ALL=1 时全部打印）。
+func shouldLogChunk(written int64, elapsed time.Duration, aborted bool) bool {
+	if chunkLogAll || aborted || written <= 0 {
+		return true
+	}
+	if chunkSlowLogSpeed <= 0 || elapsed <= 0 {
+		return false
+	}
+	return float64(written)/elapsed.Seconds() < float64(chunkSlowLogSpeed)
+}
 
 // clampChunkSize 把块大小夹在 [下限, 上限] 内（下限不允许超过上限，测试把上限调得很小时仍然成立）。
 func clampChunkSize(size int64) int64 {
@@ -778,8 +795,10 @@ func (s *Server) proxyChunked(w http.ResponseWriter, r *http.Request, fid, name 
 		if elapsed > 0 {
 			speed = float64(written) / elapsed.Seconds() / (1 << 20)
 		}
-		log.Printf("分块代理 fid=%s pos=%d 本块=%d 用时=%s 速度=%.2fMB/s 计划块=%d 慢连接中断=%v",
-			fid, pos, written, elapsed.Round(time.Millisecond), speed, need, aborted)
+		// 只打印异常块（慢连接中断 / 整块均速过低 / 整块无进展），正常块静默，避免日志刷屏
+		if shouldLogChunk(written, elapsed, aborted) {
+			logChunk(fid, pos, written, elapsed, need, aborted, "顺序")
+		}
 		if aborted {
 			slowRuns++
 		} else if written > 0 && speed >= float64(chunkSlowMinSpeed)/(1<<20) {

@@ -1525,6 +1525,38 @@ func TestProxyParallelChunks(t *testing.T) {
 	}
 }
 
+// TestShouldLogChunk 分块日志降噪：只有「慢连接被主动中断」「整块无进展」「整块均速低于阈值」
+// 的块才写日志，正常块静默；QSTRM_STREAM_LOG_ALL=1 时恢复全部打印。
+func TestShouldLogChunk(t *testing.T) {
+	oldSpeed, oldAll := chunkSlowLogSpeed, chunkLogAll
+	defer func() { chunkSlowLogSpeed, chunkLogAll = oldSpeed, oldAll }()
+
+	chunkLogAll = false
+	chunkSlowLogSpeed = 800 << 10
+	if !shouldLogChunk(1<<20, time.Second, true) {
+		t.Fatal("慢连接中断的块必须打印")
+	}
+	if shouldLogChunk(4<<20, time.Second, false) {
+		t.Fatal("正常块不应打印")
+	}
+	if !shouldLogChunk(500<<10, time.Second, false) {
+		t.Fatal("整块均速低于阈值的块应打印")
+	}
+	if !shouldLogChunk(0, time.Second, false) {
+		t.Fatal("整块毫无进展应打印")
+	}
+
+	chunkSlowLogSpeed = 0 // 关闭速度判定：只剩中断/无进展才打印
+	if shouldLogChunk(100<<10, time.Second, false) {
+		t.Fatal("关闭速度判定后不应再因速度打印")
+	}
+
+	chunkLogAll = true
+	if !shouldLogChunk(4<<20, time.Second, false) {
+		t.Fatal("QSTRM_STREAM_LOG_ALL=1 时应全部打印")
+	}
+}
+
 func waitFor(t *testing.T, d time.Duration, cond func() bool) {
 	t.Helper()
 	deadline := time.Now().Add(d)

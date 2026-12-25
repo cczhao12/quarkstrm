@@ -235,7 +235,9 @@ func (s *Server) proxyChunkedParallel(w http.ResponseWriter, r *http.Request, fi
 	if written > 0 {
 		s.playProgress(sess, start, written)
 	}
-	logChunk(fid, start, written, elapsed, need, aborted, "首块")
+	if shouldLogChunk(written, elapsed, aborted) {
+		logChunk(fid, start, written, elapsed, need, aborted, "首块")
+	}
 	pos := start + written
 	if pos > end || clientGone || ctx.Err() != nil {
 		return
@@ -284,7 +286,9 @@ func (s *Server) proxyChunkedParallel(w http.ResponseWriter, r *http.Request, fi
 				return
 			}
 		}
-		logChunk(fid, job.pos, int64(len(job.data)), job.elapsed, int64(len(job.data)), false, "并行")
+		if shouldLogChunk(int64(len(job.data)), job.elapsed, false) {
+			logChunk(fid, job.pos, int64(len(job.data)), job.elapsed, int64(len(job.data)), false, "并行")
+		}
 		if job.err != nil {
 			log.Printf("代理拉流中断 fid=%s pos=%d: %v", fid, job.pos, job.err)
 			return
