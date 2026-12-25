@@ -1501,6 +1501,30 @@ func TestJellyfinNotifyConfigAndBatchScrapeOnce(t *testing.T) {
 	}
 }
 
+// TestProxyParallelChunks 并行分块（QSTRM_STREAM_PARALLEL>1）必须按位置顺序拼出完整响应，
+// 且不越界、不重复（每块各自夹在自己的 [pos, pos+size-1] 内）。
+func TestProxyParallelChunks(t *testing.T) {
+	oldChunk := streamChunkSize
+	oldPar := streamParallel
+	streamChunkSize = 6 // mock 文件 20 字节
+	streamParallel = 2
+	defer func() { streamChunkSize = oldChunk; streamParallel = oldPar }()
+	e := newTestEnv(t)
+	if code, _, _ := e.do("POST", "/api/account/cookie", map[string]any{"cookie": "__pus=good"}, nil); code != 200 {
+		t.Fatalf("save cookie failed: %d", code)
+	}
+	url := e.app.streamURL(e.baseURL, "f1", "并行分块.S01E01.mp4")
+	code, body := doPlayRequest(t, e, url, "okhttp/5.3.2", "bytes=0-")
+	if code != http.StatusPartialContent || body != "0123456789abcdefghij" {
+		t.Fatalf("parallel chunks: code=%d body=%q", code, body)
+	}
+	// 中段 Range 也应完整
+	code, body = doPlayRequest(t, e, url, "okhttp/5.3.2", "bytes=6-17")
+	if code != http.StatusPartialContent || body != "6789abcdefgh" {
+		t.Fatalf("parallel mid range: code=%d body=%q", code, body)
+	}
+}
+
 func waitFor(t *testing.T, d time.Duration, cond func() bool) {
 	t.Helper()
 	deadline := time.Now().Add(d)

@@ -667,6 +667,11 @@ func (s *Server) proxyHead(w http.ResponseWriter, r *http.Request, fid, name str
 // 对外仍然是一个标准的 200/206 响应（带完整 Content-Length / Content-Range），
 // 播放器拖动进度条时直接发起新的 Range 请求即可。
 func (s *Server) proxyChunked(w http.ResponseWriter, r *http.Request, fid, name string, link linkEntry, rg rangeSpec) {
+	// QSTRM_STREAM_PARALLEL > 1 时走并行分块（多条连接聚合带宽），否则走下面的顺序分块。
+	if streamParallel > 1 {
+		s.proxyChunkedParallel(w, r, fid, name, link, rg)
+		return
+	}
 	ctx := r.Context()
 	start := int64(0)
 	if rg.hasRange {
@@ -848,6 +853,7 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 
 	ctx := r.Context()
 	mode := s.st.Config().PlayMode
+	log.Printf("播放请求 fid=%s method=%s range=%q ua=%q from=%s", fid, r.Method, r.Header.Get("Range"), r.Header.Get("User-Agent"), r.RemoteAddr)
 
 	link, err := s.fetchLink(ctx, fid, false)
 	if err != nil {
